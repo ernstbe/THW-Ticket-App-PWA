@@ -1951,6 +1951,167 @@ public class TrueDeskApiService : ITrueDeskApiService
         }
     }
 
+    // ─── Group transfer approval (trudesk-thw #group-transfer-approval) ───
+    // v2-only feature. The request itself rides the regular ticket PUT
+    // (BaseUrl, which is v2 when SupportsGroupTransfers is true); list and
+    // decision endpoints live under V2BaseUrl.
+
+    public bool SupportsGroupTransfers => IsV2;
+
+    private static readonly JsonSerializerOptions TransferJsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    public async Task<List<string>?> GetOwnGroupIdsAsync()
+    {
+        try
+        {
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/groups?createable=true"));
+            if (!response.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            if (!doc.RootElement.TryGetProperty("groups", out var groups) || groups.ValueKind != JsonValueKind.Array)
+                return null;
+            var ids = new List<string>();
+            foreach (var g in groups.EnumerateArray())
+            {
+                if (g.ValueKind == JsonValueKind.Object && g.TryGetProperty("_id", out var idEl) && idEl.ValueKind == JsonValueKind.String)
+                    ids.Add(idEl.GetString()!);
+            }
+            return ids;
+        }
+        catch (HttpRequestException) { return null; }
+        catch (JsonException) { return null; }
+    }
+
+    public async Task<GroupChangeResult> RequestGroupTransferAsync(string ticketId, int ticketUid, string groupId, string reason)
+    {
+        var ticketData = new Dictionary<string, object?>
+        {
+            ["group"] = groupId,
+            ["groupTransferReason"] = reason
+        };
+        object payload = IsV2 ? new { ticket = ticketData } : ticketData;
+        var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        var identifier = IsV2 ? ticketUid.ToString() : ticketId;
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.PutAsync($"{BaseUrl}/tickets/{identifier}", content));
+        var body = await response.Content.ReadAsStringAsync();
+        var status = (int)response.StatusCode;
+        var outcome = status switch
+        {
+            202 => GroupChangeOutcome.Requested,
+            >= 200 and < 300 => GroupChangeOutcome.Moved,
+            400 => GroupChangeOutcome.ReasonMissing,
+            403 => GroupChangeOutcome.Forbidden,
+            404 => GroupChangeOutcome.NotFound,
+            409 => GroupChangeOutcome.AlreadyPending,
+            _ => GroupChangeOutcome.Failed
+        };
+        if (outcome == GroupChangeOutcome.Requested)
+            return new GroupChangeResult(outcome, ParseTransferRequest(body, "transferRequest"));
+        if (outcome == GroupChangeOutcome.Moved)
+            return new GroupChangeResult(outcome);
+        LastError = $"{status}: {body}";
+        return new GroupChangeResult(outcome, null, ExtractApiError(body));
+    }
+
+    public async Task<THWTicketApp.Shared.Models.Responses.GetTransferRequestsResponse?> GetTransferRequestsAsync(string box, GroupTransferStatus? status = null, int page = 0, int limit = 50)
+    {
+        var query = $"box={Uri.EscapeDataString(box)}&page={page}&limit={limit}";
+        if (status is { } st && st != GroupTransferStatus.Unknown)
+            query += "&status=" + GroupTransferRequest.ToQueryValue(st);
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/transfer-requests?{query}"));
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadAsStringAsync();
+        return JsonSerializer.Deserialize<THWTicketApp.Shared.Models.Responses.GetTransferRequestsResponse>(json, TransferJsonOptions);
+    }
+
+    public async Task<int> GetPendingTransferCountAsync()
+    {
+        if (!SupportsGroupTransfers || !IsAuthenticated) return 0;
+        try
+        {
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/transfer-requests/count"));
+            if (!response.IsSuccessStatusCode) return 0;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return doc.RootElement.TryGetProperty("count", out var c) && c.TryGetInt32(out var n) ? n : 0;
+        }
+        catch (HttpRequestException) { return 0; }
+        catch (JsonException) { return 0; }
+    }
+
+    public async Task<GroupTransferRequest?> GetTicketTransferRequestAsync(int ticketUid)
+    {
+        try
+        {
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/tickets/{ticketUid}/transfer-request"));
+            if (!response.IsSuccessStatusCode) return null;
+            return ParseTransferRequest(await response.Content.ReadAsStringAsync(), "transferRequest");
+        }
+        catch (HttpRequestException) { return null; }
+    }
+
+    public async Task<List<GroupTransferRequest>> GetTicketTransferHistoryAsync(int ticketUid)
+    {
+        try
+        {
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/tickets/{ticketUid}/transfer-requests"));
+            if (!response.IsSuccessStatusCode) return [];
+            var parsed = JsonSerializer.Deserialize<THWTicketApp.Shared.Models.Responses.GetTransferRequestsResponse>(
+                await response.Content.ReadAsStringAsync(), TransferJsonOptions);
+            return parsed?.TransferRequests ?? [];
+        }
+        catch (HttpRequestException) { return []; }
+        catch (JsonException) { return []; }
+    }
+
+    public Task<TransferDecisionResult> ApproveTransferAsync(string requestId, string? assigneeId) =>
+        PostTransferDecisionAsync(requestId, "approve",
+            string.IsNullOrEmpty(assigneeId) ? new Dictionary<string, object?>() : new Dictionary<string, object?> { ["assigneeId"] = assigneeId });
+
+    public Task<TransferDecisionResult> DenyTransferAsync(string requestId, string comment) =>
+        PostTransferDecisionAsync(requestId, "deny", new Dictionary<string, object?> { ["comment"] = comment });
+
+    public Task<TransferDecisionResult> WithdrawTransferAsync(string requestId) =>
+        PostTransferDecisionAsync(requestId, "withdraw", new Dictionary<string, object?>());
+
+    private async Task<TransferDecisionResult> PostTransferDecisionAsync(string requestId, string action, Dictionary<string, object?> body)
+    {
+        var content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.PostAsync(
+            $"{V2BaseUrl}/transfer-requests/{Uri.EscapeDataString(requestId)}/{action}", content));
+        var json = await response.Content.ReadAsStringAsync();
+        var status = (int)response.StatusCode;
+        if (response.IsSuccessStatusCode)
+            return new TransferDecisionResult(true, status, ParseTransferRequest(json, "transferRequest"));
+        LastError = $"{status}: {json}";
+        return new TransferDecisionResult(false, status, null, ExtractApiError(json));
+    }
+
+    private static GroupTransferRequest? ParseTransferRequest(string json, string property)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(property, out var el) && el.ValueKind == JsonValueKind.Object)
+                return JsonSerializer.Deserialize<GroupTransferRequest>(el.GetRawText(), TransferJsonOptions);
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
+    private static string? ExtractApiError(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("error", out var e))
+            {
+                if (e.ValueKind == JsonValueKind.String) return e.GetString();
+                if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String) return m.GetString();
+            }
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
     public async Task<bool> UpdatePasswordAsync(string currentPassword, string newPassword, string confirmPassword)
     {
         if (string.IsNullOrWhiteSpace(currentPassword) || string.IsNullOrWhiteSpace(newPassword))

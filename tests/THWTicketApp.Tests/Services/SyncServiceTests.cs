@@ -1121,4 +1121,125 @@ public class SyncServiceTests
         await _api.Received(1).DeleteTicketAsync("t1", 1001);
         await _db.Received(1).RemovePendingActionAsync(1);
     }
+
+    // ---------------------------------------------------------------------
+    // RequestGroupTransfer (#group-transfer-approval): offline-queued
+    // transfer requests map 202 / 409 / 403 / already-moved explicitly.
+    // ---------------------------------------------------------------------
+
+    private static PendingActionDto TransferAction() => new()
+    {
+        Id = 7,
+        ActionType = "RequestGroupTransfer",
+        TicketId = "t1",
+        TicketUid = 1001,
+        GroupId = "g2",
+        Content = "Gehört zum Stab",
+        TicketUpdatedAt = "2026-12-01T10:00:00.0000000Z"
+    };
+
+    [Fact]
+    public async Task EnqueueRequestGroupTransferAsync_producesDtoWithGroupAndReason()
+    {
+        var dto = await CaptureEnqueuedAsync(() =>
+            _sut.EnqueueRequestGroupTransferAsync("t1", 1001, "g2", "Gehört zum Stab", new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc)));
+
+        Assert.Equal("RequestGroupTransfer", dto.ActionType);
+        Assert.Equal("g2", dto.GroupId);
+        Assert.Equal("Gehört zum Stab", dto.Content);
+        Assert.Equal(1001, dto.TicketUid);
+    }
+
+    [Fact]
+    public async Task GetQueuedGroupTransferAsync_returnsQueuedTargetGroup()
+    {
+        SetupQueuedActions(TransferAction());
+
+        Assert.Equal("g2", await _sut.GetQueuedGroupTransferAsync(1001));
+        Assert.Null(await _sut.GetQueuedGroupTransferAsync(1002));
+    }
+
+    [Fact]
+    public async Task Sync_requestGroupTransfer_202_removesAction()
+    {
+        SetupQueuedActions(TransferAction());
+        _api.GetTicketRawAsync("1001").Returns((200, "{\"_id\":\"t1\",\"group\":{\"_id\":\"g1\"},\"updated\":\"2026-12-05T10:00:00Z\"}"));
+        _api.RequestGroupTransferAsync("t1", 1001, "g2", "Gehört zum Stab")
+            .Returns(new GroupChangeResult(GroupChangeOutcome.Requested));
+
+        await _sut.SyncPendingActionsAsync();
+
+        // A drifted updated timestamp is no conflict for a transfer request.
+        await _api.Received(1).RequestGroupTransferAsync("t1", 1001, "g2", "Gehört zum Stab");
+        await _db.Received(1).RemovePendingActionAsync(7);
+        await _db.DidNotReceive().MarkActionConflictedAsync(Arg.Any<int>(), Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task Sync_requestGroupTransfer_409_marksTransferAlreadyPendingConflict()
+    {
+        SetupQueuedActions(TransferAction());
+        _api.GetTicketRawAsync("1001").Returns((200, "{\"_id\":\"t1\",\"group\":\"g1\"}"));
+        _api.RequestGroupTransferAsync("t1", 1001, "g2", Arg.Any<string>())
+            .Returns(new GroupChangeResult(GroupChangeOutcome.AlreadyPending, null, "pending"));
+        PendingAction? conflict = null;
+        _sut.ConflictDetected += pa => conflict = pa;
+
+        await _sut.SyncPendingActionsAsync();
+
+        await _db.Received(1).MarkActionConflictedAsync(7, Arg.Any<string>(), nameof(ConflictType.TransferAlreadyPending));
+        Assert.Equal(ConflictType.TransferAlreadyPending, conflict?.ConflictType);
+        await _db.DidNotReceive().RemovePendingActionAsync(7);
+    }
+
+    [Fact]
+    public async Task Sync_requestGroupTransfer_403_marksPermissionRevoked()
+    {
+        SetupQueuedActions(TransferAction());
+        _api.GetTicketRawAsync("1001").Returns((200, "{\"_id\":\"t1\",\"group\":\"g1\"}"));
+        _api.RequestGroupTransferAsync("t1", 1001, "g2", Arg.Any<string>())
+            .Returns(new GroupChangeResult(GroupChangeOutcome.Forbidden));
+
+        await _sut.SyncPendingActionsAsync();
+
+        await _db.Received(1).MarkActionConflictedAsync(7, Arg.Any<string>(), nameof(ConflictType.PermissionRevoked));
+    }
+
+    [Fact]
+    public async Task Sync_requestGroupTransfer_ticketAlreadyInTarget_discardsSilently()
+    {
+        SetupQueuedActions(TransferAction());
+        _api.GetTicketRawAsync("1001").Returns((200, "{\"_id\":\"t1\",\"group\":{\"_id\":\"g2\"}}"));
+
+        await _sut.SyncPendingActionsAsync();
+
+        await _api.DidNotReceive().RequestGroupTransferAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string>(), Arg.Any<string>());
+        await _db.Received(1).RemovePendingActionAsync(7);
+    }
+
+    [Fact]
+    public async Task Sync_requestGroupTransfer_ticketDeleted_marksTicketDeleted()
+    {
+        SetupQueuedActions(TransferAction());
+        _api.GetTicketRawAsync("1001").Returns((404, ""));
+
+        await _sut.SyncPendingActionsAsync();
+
+        await _db.Received(1).MarkActionConflictedAsync(7, Arg.Any<string>(), nameof(ConflictType.TicketDeleted));
+        await _api.DidNotReceive().RequestGroupTransferAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Fact]
+    public async Task Sync_requestGroupTransfer_serverError_keepsActionForRetry()
+    {
+        SetupQueuedActions(TransferAction());
+        _api.GetTicketRawAsync("1001").Returns((200, "{\"_id\":\"t1\",\"group\":\"g1\"}"));
+        _api.RequestGroupTransferAsync("t1", 1001, "g2", Arg.Any<string>())
+            .Returns(new GroupChangeResult(GroupChangeOutcome.Failed, null, "boom"));
+
+        await _sut.SyncPendingActionsAsync();
+
+        await _db.DidNotReceive().RemovePendingActionAsync(7);
+        await _db.DidNotReceive().MarkActionConflictedAsync(Arg.Any<int>(), Arg.Any<string>(), Arg.Any<string>());
+    }
 }

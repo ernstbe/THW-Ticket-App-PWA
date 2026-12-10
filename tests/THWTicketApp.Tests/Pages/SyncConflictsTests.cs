@@ -131,11 +131,20 @@ public class SyncConflictsTests : BunitContext, IAsyncLifetime
         Assert.Equal(Severity.Warning, branch.AlertSeverity);
     }
 
+    [Fact]
+    public void GetConflictBranch_TransferAlreadyPending_allowsRetry()
+    {
+        var cut = Render<SyncConflicts>();
+        var branch = cut.Instance.GetConflictBranch(ConflictType.TransferAlreadyPending);
+        Assert.True(branch.AllowForceApply);
+    }
+
     [Theory]
     [InlineData("UpdateTicketFields", "Ticket-Felder aktualisieren")]
     [InlineData("DeleteTicket", "Ticket löschen")]
     [InlineData("UploadAttachment", "Anhang hochladen")]
     [InlineData("AddComment", "Kommentar hinzufügen")]
+    [InlineData("RequestGroupTransfer", "Gruppenwechsel anfragen")]
     [InlineData("SomethingUnknown", "SomethingUnknown")]
     public void TranslateActionType_matchesExpectedGermanLabels(string actionType, string expected)
     {
