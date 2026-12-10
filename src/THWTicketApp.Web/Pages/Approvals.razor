@@ -1,0 +1,292 @@
+@page "/approvals"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@using System.Text.Json
+@using THWTicketApp.Shared.Models
+@using THWTicketApp.Shared.Helpers
+@using THWTicketApp.Shared.Services
+@inject ITrueDeskApiService ApiService
+@inject ISnackbar Snackbar
+@inject THWTicketApp.Web.Services.LocalizationService L
+@inject THWTicketApp.Web.Services.LocalStorageService LocalStorage
+@inject THWTicketApp.Web.Services.AppStateService AppState
+@inject THWTicketApp.Web.Services.RealtimeService Realtime
+@inject THWTicketApp.Web.Services.GroupTransferService Transfers
+@implements IDisposable
+
+@*
+    Approval board for group transfers (trudesk-thw #group-transfer-approval).
+    Eingehend = requests I may decide on, Ausgehend = my own requests.
+    Decisions are online-only; offline the last loaded list is shown.
+*@
+
+<PageTitle>@L.T("nav.approvals") - THW Ticket App</PageTitle>
+
+<div class="d-flex justify-space-between align-center mb-4 flex-wrap gap-2">
+    <MudText Typo="Typo.h4">@L.T("approvals.title")</MudText>
+    <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_isLoading"
+                   aria-label="@L.T("common.refresh")" />
+</div>
+
+@if (!Transfers.IsSupported)
+{
+    <MudAlert Severity="Severity.Info" data-testid="approvals-v1">@L.T("approvals.v1_unsupported")</MudAlert>
+}
+else
+{
+    <MudTabs @bind-ActivePanelIndex="_tabIndex" Elevation="0" Rounded="true" Class="mb-3">
+        <MudTabPanel Text="@L.T("approvals.incoming")" BadgeData="@IncomingBadge" BadgeColor="Color.Error" />
+        <MudTabPanel Text="@L.T("approvals.outgoing")" />
+    </MudTabs>
+
+    <div class="d-flex flex-wrap gap-2 mb-3" data-testid="status-filter">
+        @foreach (var st in StatusFilters)
+        {
+            var s = st;
+            <MudChip T="string" Variant="Variant.Filled"
+                     Color="@(_status == s ? Color.Primary : Color.Default)"
+                     OnClick="@(() => SetStatusAsync(s))">@StatusLabel(s)</MudChip>
+        }
+    </div>
+
+    @if (!AppState.IsOnline)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-testid="approvals-offline">
+            @L.T("approvals.offline_hint")
+            @if (_fromCache)
+            {
+                <span> · @L.T("approvals.cached")</span>
+            }
+        </MudAlert>
+    }
+
+    @if (_isLoading)
+    {
+        <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mb-3" />
+    }
+
+    @if (_requests.Count == 0 && !_isLoading)
+    {
+        <MudAlert Severity="Severity.Normal">@L.T("approvals.none")</MudAlert>
+    }
+    else
+    {
+        <MudStack Spacing="2">
+            @foreach (var request in _requests)
+            {
+                var r = request;
+                var overdue = r.IsPending && GroupMembershipHelper.IsOverdue(r.CreatedAt.ToUniversalTime(), DateTime.UtcNow);
+                <MudPaper Class="pa-3" Elevation="1" data-testid="transfer-card" data-status="@r.StatusRaw">
+                    <div class="d-flex align-center gap-2 flex-wrap mb-1">
+                        @if (r.Ticket is { Uid: > 0 })
+                        {
+                            <MudLink Href="@($"tickets/{r.Ticket.Uid}")" Typo="Typo.subtitle1">
+                                #@r.Ticket.Uid @r.Ticket.Subject
+                            </MudLink>
+                        }
+                        <MudSpacer />
+                        <MudChip T="string" Size="Size.Small" Color="@StatusColor(r.Status)">@StatusLabel(r.Status)</MudChip>
+                        @if (overdue)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Icon="@Icons.Material.Filled.Schedule"
+                                     data-testid="transfer-overdue">@L.T("approvals.overdue")</MudChip>
+                        }
+                    </div>
+                    <MudText Typo="Typo.body2">
+                        <b>@(r.FromGroup?.Name)</b> → <b>@(r.ToGroup?.Name)</b>
+                    </MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        @string.Format(L.T("approvals.requested_by"), r.RequestedBy?.DisplayName, r.CreatedAt.ToLocalDisplayString("dd.MM.yyyy HH:mm"))
+                    </MudText>
+                    <MudText Typo="Typo.body2" Class="mt-1"><b>@L.T("approvals.reason"):</b> @r.Reason</MudText>
+
+                    @if (r.Status == GroupTransferStatus.Denied && !string.IsNullOrEmpty(r.DecisionComment))
+                    {
+                        <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2" data-testid="transfer-decision-comment">
+                            <b>@L.T("approvals.decision_comment"):</b> @r.DecisionComment
+                        </MudAlert>
+                    }
+                    @if (!r.IsPending && r.DecidedBy != null && r.DecidedAt.HasValue)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mt-1">
+                            @string.Format(L.T("approvals.decided_by"), r.DecidedBy.DisplayName, r.DecidedAt.ToLocalDisplayString("dd.MM.yyyy HH:mm"))
+                        </MudText>
+                    }
+
+                    @if (r.PreviousDenials.Count > 0)
+                    {
+                        <MudExpansionPanels Elevation="0" Class="mt-2">
+                            <MudExpansionPanel data-testid="transfer-previous-denials">
+                                <TitleContent>
+                                    <MudText Typo="Typo.caption" Color="Color.Warning">
+                                        @string.Format(L.T("approvals.denied_before"), r.PreviousDenials.Count)
+                                    </MudText>
+                                </TitleContent>
+                                <ChildContent>
+                                    @foreach (var d in r.PreviousDenials)
+                                    {
+                                        <MudText Typo="Typo.caption" Class="d-block">
+                                            <b>@(d.DecidedBy?.DisplayName)</b> · @d.DecidedAt.ToLocalDisplayString("dd.MM.yyyy"): @d.DecisionComment
+                                        </MudText>
+                                    }
+                                </ChildContent>
+                            </MudExpansionPanel>
+                        </MudExpansionPanels>
+                    }
+
+                    @if (IsIncoming && r.CanDecide)
+                    {
+                        <div class="d-flex gap-2 mt-2">
+                            <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Check" Disabled="@(!AppState.IsOnline)"
+                                       OnClick="@(() => ApproveAsync(r))" data-testid="transfer-approve">@L.T("approvals.approve")</MudButton>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Close" Disabled="@(!AppState.IsOnline)"
+                                       OnClick="@(() => DenyAsync(r))" data-testid="transfer-deny">@L.T("approvals.deny")</MudButton>
+                        </div>
+                    }
+                    @if (!IsIncoming && r.CanWithdraw)
+                    {
+                        <div class="d-flex gap-2 mt-2">
+                            <MudButton Variant="Variant.Outlined" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Undo" Disabled="@(!AppState.IsOnline)"
+                                       OnClick="@(() => WithdrawAsync(r))" data-testid="transfer-withdraw">@L.T("approvals.withdraw")</MudButton>
+                        </div>
+                    }
+                </MudPaper>
+            }
+        </MudStack>
+    }
+}
+
+@code {
+    internal static readonly GroupTransferStatus[] StatusFilters =
+    [
+        GroupTransferStatus.Pending,
+        GroupTransferStatus.Approved,
+        GroupTransferStatus.Denied,
+        GroupTransferStatus.Withdrawn
+    ];
+
+    private int _tabIndexValue;
+    private int _tabIndex
+    {
+        get => _tabIndexValue;
+        set
+        {
+            if (_tabIndexValue == value) return;
+            _tabIndexValue = value;
+            _ = InvokeAsync(LoadAsync);
+        }
+    }
+
+    private GroupTransferStatus _status = GroupTransferStatus.Pending;
+    private List<GroupTransferRequest> _requests = [];
+    private bool _isLoading;
+    private bool _fromCache;
+
+    private bool IsIncoming => _tabIndexValue == 0;
+    private string Box => IsIncoming ? "incoming" : "outgoing";
+    private object? IncomingBadge => AppState.PendingTransferCount > 0 ? AppState.PendingTransferCount : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        AppState.OnChange += OnAppStateChanged;
+        Realtime.TransferRequestsChanged += OnTransferRequestsChanged;
+        Transfers.Changed += OnTransfersChanged;
+        if (Transfers.IsSupported)
+            await LoadAsync();
+    }
+
+    public void Dispose()
+    {
+        AppState.OnChange -= OnAppStateChanged;
+        Realtime.TransferRequestsChanged -= OnTransferRequestsChanged;
+        Transfers.Changed -= OnTransfersChanged;
+    }
+
+    private void OnAppStateChanged() => InvokeAsync(StateHasChanged);
+    private void OnTransferRequestsChanged(string ticketId) => InvokeAsync(LoadAsync);
+    private void OnTransfersChanged() => InvokeAsync(LoadAsync);
+
+    private async Task SetStatusAsync(GroupTransferStatus status)
+    {
+        if (_status == status) return;
+        _status = status;
+        await LoadAsync();
+    }
+
+    private string CacheKey => $"approvals_cache_{ApiService.CurrentUserId}_{Box}_{GroupTransferRequest.ToQueryValue(_status)}";
+
+    private async Task LoadAsync()
+    {
+        if (!Transfers.IsSupported || _isLoading) return;
+        _isLoading = true;
+        StateHasChanged();
+        try
+        {
+            if (AppState.IsOnline)
+            {
+                var resp = await ApiService.GetTransferRequestsAsync(Box, _status);
+                _requests = resp?.TransferRequests ?? [];
+                _fromCache = false;
+                try { await LocalStorage.SetItemAsync(CacheKey, JsonSerializer.Serialize(_requests)); } catch { /* cache is best-effort */ }
+                if (IsIncoming) await Transfers.RefreshCountAsync();
+            }
+            else
+            {
+                await LoadFromCacheAsync();
+            }
+        }
+        catch (HttpRequestException)
+        {
+            await LoadFromCacheAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"{L.T("approvals.load_failed")} {ErrorHelper.Categorize(ex).Message}", Severity.Error);
+        }
+        finally
+        {
+            _isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadFromCacheAsync()
+    {
+        try
+        {
+            var json = await LocalStorage.GetItemAsync(CacheKey);
+            _requests = string.IsNullOrEmpty(json)
+                ? []
+                : JsonSerializer.Deserialize<List<GroupTransferRequest>>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? [];
+            _fromCache = _requests.Count > 0;
+        }
+        catch
+        {
+            _requests = [];
+            _fromCache = false;
+        }
+    }
+
+    private async Task ApproveAsync(GroupTransferRequest r) => await Transfers.ApproveAsync(r);
+    private async Task DenyAsync(GroupTransferRequest r) => await Transfers.DenyAsync(r);
+    private async Task WithdrawAsync(GroupTransferRequest r) => await Transfers.WithdrawAsync(r);
+
+    private string StatusLabel(GroupTransferStatus status) => status switch
+    {
+        GroupTransferStatus.Pending => L.T("approvals.status_pending"),
+        GroupTransferStatus.Approved => L.T("approvals.status_approved"),
+        GroupTransferStatus.Denied => L.T("approvals.status_denied"),
+        GroupTransferStatus.Withdrawn => L.T("approvals.status_withdrawn"),
+        _ => string.Empty
+    };
+
+    private static Color StatusColor(GroupTransferStatus status) => status switch
+    {
+        GroupTransferStatus.Pending => Color.Info,
+        GroupTransferStatus.Approved => Color.Success,
+        GroupTransferStatus.Denied => Color.Error,
+        _ => Color.Default
+    };
+}

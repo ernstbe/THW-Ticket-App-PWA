@@ -1,0 +1,67 @@
+@using MudBlazor
+@using THWTicketApp.Shared.Models
+@using THWTicketApp.Shared.Helpers
+@inject THWTicketApp.Web.Services.LocalizationService L
+
+@*
+    "Übertragung anfragen" (#group-transfer-approval): moving a ticket into a
+    group the user is not a member of needs a reason and the target group's
+    approval. Returns DialogResult.Ok(string reason) or Cancel.
+*@
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.MoveUp" />
+            <MudText Typo="Typo.h6">@L.T("approvals.request_title")</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3" data-testid="transfer-hint">
+            @string.Format(L.T("approvals.request_hint"), TargetGroupName, CurrentGroupName)
+        </MudAlert>
+        @if (PreviousDenials.Count > 0)
+        {
+            <MudText Typo="Typo.subtitle2" Class="mb-1">@L.T("approvals.previous_denials")</MudText>
+            <MudStack Spacing="1" Class="mb-3" data-testid="previous-denials">
+                @foreach (var d in PreviousDenials)
+                {
+                    <MudText Typo="Typo.caption">
+                        <b>@(d.DecidedBy?.DisplayName)</b>
+                        @(d.DecidedAt.HasValue ? " · " + d.DecidedAt.Value.ToLocalDisplayString("dd.MM.yyyy") : "")
+                        : @d.DecisionComment
+                    </MudText>
+                }
+            </MudStack>
+        }
+        <MudTextField T="string" @bind-Value="_reason" Label="@L.T("approvals.reason_label")"
+                      Lines="3" Variant="Variant.Outlined" Immediate="true" AutoFocus="true"
+                      Required="true" RequiredError="@L.T("approvals.comment_required")"
+                      data-testid="transfer-reason" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">@L.T("common.cancel")</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="Submit"
+                   Disabled="@string.IsNullOrWhiteSpace(_reason)" data-testid="transfer-send">
+            @L.T("approvals.send")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
+
+    [Parameter] public string TargetGroupName { get; set; } = string.Empty;
+    [Parameter] public string CurrentGroupName { get; set; } = string.Empty;
+    [Parameter] public List<TransferDenial> PreviousDenials { get; set; } = [];
+
+    private string _reason = string.Empty;
+
+    private void Submit()
+    {
+        if (string.IsNullOrWhiteSpace(_reason)) return;
+        MudDialog.Close(DialogResult.Ok(_reason.Trim()));
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

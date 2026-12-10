@@ -85,4 +85,23 @@ public class TicketDetailTests
 
     // Time-tracking tests (FormatElapsed / FormatMinutes) wurden mit
     // der Funktion entfernt — siehe Bug-Report b.ernst 2026-05-19.
+
+    // -----------------------------------------------------------------
+    // ResolveGroupChange (#group-transfer-approval)
+    // -----------------------------------------------------------------
+
+    private static readonly string[] OwnGroups = ["g-own", "g-other-own"];
+
+    [Theory]
+    [InlineData(true, false, false, "g-other-own", "Direct")]
+    [InlineData(true, false, false, "g-foreign", "RequestTransfer")]
+    [InlineData(true, true, false, "g-foreign", "Direct")]
+    [InlineData(false, false, false, "g-foreign", "Direct")]
+    [InlineData(true, false, true, "g-foreign", "Locked")]
+    [InlineData(true, true, true, "g-other-own", "Locked")]
+    [InlineData(true, false, false, "g-own", "Ignore")]
+    public void ResolveGroupChange_picksFlow(bool supported, bool isAdmin, bool locked, string target, string expected)
+    {
+        Assert.Equal(expected, TicketDetail.ResolveGroupChange(supported, isAdmin, locked, "g-own", target, OwnGroups).ToString());
+    }
 }

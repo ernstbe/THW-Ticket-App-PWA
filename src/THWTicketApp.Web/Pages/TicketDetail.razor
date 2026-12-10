@@ -25,6 +25,7 @@
 @inject ISyncService SyncService
 @inject THWTicketApp.Web.Services.AppStateService AppState
 @inject THWTicketApp.Web.Services.NavigationHistoryService NavHistory
+@inject THWTicketApp.Web.Services.GroupTransferService Transfers
 @implements IAsyncDisposable
 
 <PageTitle>@(_ticket?.Subject ?? "Ticket") - THW Ticket App</PageTitle>
@@ -91,6 +92,45 @@ else
         </MudMenu>
     </div>
 
+    @* ─── Group transfer banner (#group-transfer-approval) ────────────── *@
+    @if (_pendingTransfer != null)
+    {
+        var tr = _pendingTransfer;
+        <MudAlert Severity="Severity.Info" Class="mb-3 pwa-no-print" Icon="@Icons.Material.Filled.MoveUp" data-testid="transfer-banner">
+            <div>
+                @string.Format(L.T("approvals.banner"), tr.ToGroup?.Name, tr.RequestedBy?.DisplayName, tr.CreatedAt.ToLocalDisplayString("dd.MM.yyyy HH:mm"))
+            </div>
+            <div><b>@L.T("approvals.reason"):</b> @tr.Reason</div>
+            @if (tr.PreviousDenials.Count > 0)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Warning">@string.Format(L.T("approvals.denied_before"), tr.PreviousDenials.Count)</MudText>
+            }
+            @if (tr.CanDecide || tr.CanWithdraw)
+            {
+                <div class="d-flex gap-2 mt-2 flex-wrap">
+                    @if (tr.CanDecide)
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Success" Disabled="@(!AppState.IsOnline)"
+                                   StartIcon="@Icons.Material.Filled.Check" OnClick="ApproveTransferAsync">@L.T("approvals.approve")</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Disabled="@(!AppState.IsOnline)"
+                                   StartIcon="@Icons.Material.Filled.Close" OnClick="DenyTransferAsync">@L.T("approvals.deny")</MudButton>
+                    }
+                    @if (tr.CanWithdraw)
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@(!AppState.IsOnline)"
+                                   StartIcon="@Icons.Material.Filled.Undo" OnClick="WithdrawTransferAsync">@L.T("approvals.withdraw")</MudButton>
+                    }
+                </div>
+            }
+        </MudAlert>
+    }
+    else if (!string.IsNullOrEmpty(_queuedTransferGroupId))
+    {
+        <MudAlert Severity="Severity.Info" Class="mb-3 pwa-no-print" Icon="@Icons.Material.Filled.CloudQueue" data-testid="transfer-banner-queued">
+            @string.Format(L.T("approvals.banner_queued"), GroupName(_queuedTransferGroupId))
+        </MudAlert>
+    }
+
     @* ─── Chips bar — inline status/priority/group/assignee changes ───── *@
     <div class="d-flex align-center gap-2 mb-4 pwa-no-print flex-wrap">
         <ChipWithMenu T="Status"
@@ -114,13 +154,16 @@ else
                       Items="_ticketTypes"
                       ItemTitle="@(t => t.TranslatedName ?? "")"
                       OnSelected="QuickChangeTypeAsync" />
-        <ChipWithMenu T="Group"
-                      Label="@GroupDisplayHelper.GetDisplayName(_ticket.Group, L)"
-                      EmptyLabel="@L.T("detail.no_group")"
-                      Icon="@Icons.Material.Filled.Group"
-                      Items="_groups"
-                      ItemTitle="@(g => GroupDisplayHelper.GetDisplayName(g, L))"
-                      OnSelected="QuickChangeGroupAsync" />
+        <MudTooltip Text="@(IsTransferLocked ? L.T("approvals.chip_locked") : string.Empty)" Disabled="@(!IsTransferLocked)">
+            <ChipWithMenu T="Group"
+                          Label="@GroupDisplayHelper.GetDisplayName(_ticket.Group, L)"
+                          EmptyLabel="@L.T("detail.no_group")"
+                          Icon="@Icons.Material.Filled.Group"
+                          Items="_groups"
+                          ItemTitle="@(g => GroupDisplayHelper.GetDisplayName(g, L))"
+                          Disabled="@IsTransferLocked"
+                          OnSelected="QuickChangeGroupAsync" />
+        </MudTooltip>
         <ChipWithMenu T="User"
                       Label="@_ticket.Assignee?.Fullname"
                       EmptyLabel="@L.T("detail.unassigned")"
@@ -758,6 +801,16 @@ else
     private List<User> _users = [];
     // Group the current _users list was fetched for (null = not loaded yet).
     private string? _assigneesGroupId;
+
+    // Group transfer approval (#group-transfer-approval, v2 only).
+    // _ownGroupIds: groups the user may move into directly (null = unknown,
+    // the server then decides). _pendingTransfer: the ticket's open request.
+    // _queuedTransferGroupId: target of a request still in the offline queue.
+    private bool _isAdmin;
+    private List<string>? _ownGroupIds;
+    private GroupTransferRequest? _pendingTransfer;
+    private string? _queuedTransferGroupId;
+    private bool IsTransferLocked => _pendingTransfer != null || !string.IsNullOrEmpty(_queuedTransferGroupId);
     private List<Tag> _availableTags = [];
     private List<TicketType> _ticketTypes = [];
 
@@ -811,7 +864,17 @@ else
         _ = LoadReferenceDataAsync();
         await LoadQuickRepliesAsync();
         Realtime.AnyTicketChanged += OnRealtimeChange;
+        Realtime.TransferRequestsChanged += OnRealtimeChange;
+        Transfers.Changed += OnTransfersChanged;
+        AppState.OnChange += OnAppStateChanged;
     }
+
+    private void OnTransfersChanged() => _ = InvokeAsync(async () =>
+    {
+        await LoadTicketAsync(background: true);
+    });
+
+    private void OnAppStateChanged() => _ = InvokeAsync(StateHasChanged);
 
     protected override async Task OnParametersSetAsync()
     {
@@ -840,6 +903,8 @@ else
         _showQuickReplyEditor = false;
         _linkTicketUid = 0;
         _linkType = "related";
+        _pendingTransfer = null;
+        _queuedTransferGroupId = null;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -952,6 +1017,7 @@ else
                 // change, navigation to another ticket).
                 if (_ticket.Group?.Id != _assigneesGroupId)
                     await LoadAssigneesAsync(_ticket.Group?.Id);
+                await LoadTransferStateAsync();
                 // Reached only for a real ticket (uid > 0), so "recently viewed" never
                 // records a bogus #0 entry (#302).
                 _ = RecentTickets.RecordAsync(
@@ -1012,6 +1078,12 @@ else
 
             var groupResp = JsonSerializer.Deserialize<GetGroupResponse>(groupsTask.Result, options);
             _groups = groupResp?.Groups ?? [];
+
+            if (ApiService.SupportsGroupTransfers)
+            {
+                _isAdmin = await ApiService.IsCurrentUserAdminAsync();
+                _ownGroupIds = _isAdmin ? null : await ApiService.GetOwnGroupIdsAsync();
+            }
 
             StateHasChanged();
         }
@@ -1245,9 +1317,40 @@ else
         catch (Exception ex) { Snackbar.Add(ErrorHelper.Categorize(ex).Message, Severity.Error); }
     }
 
+    // What a pick in the group chip does (#group-transfer-approval).
+    internal enum GroupChangeKind { Ignore, Locked, Direct, RequestTransfer }
+
+    internal static GroupChangeKind ResolveGroupChange(bool transfersSupported, bool isAdmin, bool transferLocked,
+        string? currentGroupId, string? targetGroupId, IReadOnlyCollection<string>? ownGroupIds)
+    {
+        if (string.IsNullOrEmpty(targetGroupId) || targetGroupId == currentGroupId) return GroupChangeKind.Ignore;
+        if (transfersSupported && transferLocked) return GroupChangeKind.Locked;
+        return GroupMembershipHelper.RequiresTransferRequest(transfersSupported, isAdmin, currentGroupId, targetGroupId, ownGroupIds)
+            ? GroupChangeKind.RequestTransfer
+            : GroupChangeKind.Direct;
+    }
+
     private async Task QuickChangeGroupAsync(Group g)
     {
         if (_ticket == null) return;
+        // Reference data loads in the background; make sure the membership
+        // pre-filter is known before deciding between move and request.
+        if (ApiService.SupportsGroupTransfers && AppState.IsOnline && _ownGroupIds == null)
+        {
+            _isAdmin = await ApiService.IsCurrentUserAdminAsync();
+            if (!_isAdmin) _ownGroupIds = await ApiService.GetOwnGroupIdsAsync();
+        }
+        switch (ResolveGroupChange(ApiService.SupportsGroupTransfers, _isAdmin, IsTransferLocked, _ticket.Group?.Id, g.Id, _ownGroupIds))
+        {
+            case GroupChangeKind.Ignore:
+                return;
+            case GroupChangeKind.Locked:
+                Snackbar.Add(L.T("approvals.chip_locked"), Severity.Info);
+                return;
+            case GroupChangeKind.RequestTransfer:
+                await RequestTransferAsync(g);
+                return;
+        }
         var ticketId = _ticket.Id;
         var ticketUid = _ticket.Uid;
         var groupId = g.Id;
@@ -1274,6 +1377,116 @@ else
             Snackbar.Add(L.T("offline.queued"), Severity.Info);
         }
         catch (Exception ex) { Snackbar.Add(ErrorHelper.Categorize(ex).Message, Severity.Error); }
+    }
+
+    // ─── Group transfer approval (#group-transfer-approval) ──────────────
+
+    private string GroupName(string? groupId)
+    {
+        var g = _groups.FirstOrDefault(x => x.Id == groupId);
+        return g != null ? GroupDisplayHelper.GetDisplayName(g, L) : groupId ?? string.Empty;
+    }
+
+    private async Task LoadTransferStateAsync()
+    {
+        if (_ticket == null || !ApiService.SupportsGroupTransfers) return;
+        _queuedTransferGroupId = await SyncService.GetQueuedGroupTransferAsync(_ticket.Uid);
+        if (!AppState.IsOnline) return;
+        _pendingTransfer = await ApiService.GetTicketTransferRequestAsync(_ticket.Uid);
+    }
+
+    private async Task RequestTransferAsync(Group target)
+    {
+        if (_ticket == null || string.IsNullOrEmpty(target.Id)) return;
+        var ticketId = _ticket.Id;
+        var ticketUid = _ticket.Uid;
+        var groupId = target.Id;
+        var updatedAt = _ticket.Updated;
+
+        var denials = new List<TransferDenial>();
+        if (AppState.IsOnline)
+        {
+            var history = await ApiService.GetTicketTransferHistoryAsync(ticketUid);
+            denials = history
+                .Where(r => r.Status == GroupTransferStatus.Denied && r.ToGroup?.Id == groupId)
+                .Select(r => new TransferDenial { Id = r.Id, Reason = r.Reason, DecisionComment = r.DecisionComment, DecidedBy = r.DecidedBy, DecidedAt = r.DecidedAt, RequestedBy = r.RequestedBy })
+                .ToList();
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["TargetGroupName"] = GroupDisplayHelper.GetDisplayName(target, L),
+            ["CurrentGroupName"] = GroupDisplayHelper.GetDisplayName(_ticket.Group, L),
+            ["PreviousDenials"] = denials
+        };
+        var dialog = await DialogService.ShowAsync<RequestTransferDialog>(L.T("approvals.request_title"), parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not string reason || string.IsNullOrWhiteSpace(reason)) return;
+
+        try
+        {
+            if (!AppState.IsOnline)
+            {
+                await QueueTransferAsync(ticketId, ticketUid, groupId, reason, updatedAt);
+                return;
+            }
+            var change = await ApiService.RequestGroupTransferAsync(ticketId, ticketUid, groupId, reason);
+            switch (change.Outcome)
+            {
+                case GroupChangeOutcome.Requested:
+                    Snackbar.Add(string.Format(L.T("approvals.request_sent"), GroupDisplayHelper.GetDisplayName(target, L)), Severity.Success);
+                    await LoadTicketAsync(background: true);
+                    break;
+                case GroupChangeOutcome.Moved:
+                    Snackbar.Add(L.T("detail.ticket_updated"), Severity.Success);
+                    await LoadTicketAsync(background: true);
+                    break;
+                case GroupChangeOutcome.AlreadyPending:
+                    Snackbar.Add(L.T("approvals.already_pending"), Severity.Warning);
+                    await LoadTicketAsync(background: true);
+                    break;
+                case GroupChangeOutcome.ReasonMissing:
+                    Snackbar.Add(L.T("approvals.comment_required"), Severity.Error);
+                    break;
+                case GroupChangeOutcome.Forbidden:
+                    Snackbar.Add(L.T("approvals.request_forbidden"), Severity.Error);
+                    break;
+                default:
+                    Snackbar.Add(L.T("detail.update_failed"), Severity.Error);
+                    break;
+            }
+        }
+        catch (HttpRequestException)
+        {
+            await QueueTransferAsync(ticketId, ticketUid, groupId, reason, updatedAt);
+        }
+        catch (Exception ex) { Snackbar.Add(ErrorHelper.Categorize(ex).Message, Severity.Error); }
+    }
+
+    // Offline: queue the request; the local ticket keeps its group, the banner
+    // shows that the request will be sent once online.
+    private async Task QueueTransferAsync(string ticketId, int ticketUid, string groupId, string reason, DateTime updatedAt)
+    {
+        await SyncService.EnqueueRequestGroupTransferAsync(ticketId, ticketUid, groupId, reason, updatedAt);
+        _queuedTransferGroupId = groupId;
+        Snackbar.Add(L.T("approvals.request_queued"), Severity.Info);
+        StateHasChanged();
+    }
+
+    private async Task ApproveTransferAsync()
+    {
+        if (_pendingTransfer != null) await Transfers.ApproveAsync(_pendingTransfer);
+    }
+
+    private async Task DenyTransferAsync()
+    {
+        if (_pendingTransfer != null) await Transfers.DenyAsync(_pendingTransfer);
+    }
+
+    private async Task WithdrawTransferAsync()
+    {
+        if (_pendingTransfer != null) await Transfers.WithdrawAsync(_pendingTransfer);
     }
 
     private async Task QuickAssignAsync(User u)
@@ -1974,6 +2187,9 @@ else
     public async ValueTask DisposeAsync()
     {
         Realtime.AnyTicketChanged -= OnRealtimeChange;
+        Realtime.TransferRequestsChanged -= OnRealtimeChange;
+        Transfers.Changed -= OnTransfersChanged;
+        AppState.OnChange -= OnAppStateChanged;
         _refreshDebounceCts?.Cancel();
         _refreshDebounceCts?.Dispose();
         if (_dropzoneModule != null)

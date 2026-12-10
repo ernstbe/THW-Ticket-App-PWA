@@ -399,6 +399,16 @@ else
             var rawGroups = groupResponse?.Groups ?? new List<Group>();
             var visibleGroupIds = profileTask.Result?.Groups;
             _groups = FilterGroupsByVisibility(rawGroups, visibleGroupIds);
+            // #group-transfer-approval: non-admins may only create tickets in
+            // their own groups (direct membership incl. the private group).
+            // GET /groups?createable=true is the server's own list for that;
+            // without it (v1, older server, lookup failed) nothing is filtered.
+            if (ApiService.SupportsGroupTransfers)
+            {
+                var isAdmin = await ApiService.IsCurrentUserAdminAsync();
+                var ownGroupIds = isAdmin ? null : await ApiService.GetOwnGroupIdsAsync();
+                _groups = GroupMembershipHelper.FilterCreateable(_groups, g => g.Id, true, isAdmin, ownGroupIds);
+            }
             _noVisibleGroups = visibleGroupIds != null && _groups.Count == 0;
             if (_groups.Count > 0) _selectedGroup = _groups[0];
 
@@ -485,7 +495,11 @@ else
 
             if (created == null)
             {
-                Snackbar.Add($"{L.T("common.error")}: {ApiService.LastError ?? L.T("tickets.server_rejected")}", Severity.Error);
+                // 403 on create = group not allowed (no direct membership).
+                var error = ApiService.LastError?.StartsWith("403", StringComparison.Ordinal) == true
+                    ? L.T("addticket.group_forbidden")
+                    : ApiService.LastError ?? L.T("tickets.server_rejected");
+                Snackbar.Add($"{L.T("common.error")}: {error}", Severity.Error);
                 return;
             }
 

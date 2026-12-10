@@ -31,6 +31,9 @@ public class RealtimeService : IAsyncDisposable
     public event Action<string>? AttachmentsUpdated;
     public event Action<string>? CommentNoteChanged;
     public event Action? NotificationUpdate;
+    // A group transfer request was filed / decided / withdrawn. Payload: Mongo
+    // ticket _id. Drives the approvals badge, the board and the ticket banner.
+    public event Action<string>? TransferRequestsChanged;
 
     // Convenience fan-in for list-style pages that want to refresh on any ticket change.
     public event Action<string>? AnyTicketChanged;
@@ -176,6 +179,11 @@ public class RealtimeService : IAsyncDisposable
                 CommentNoteChanged?.Invoke(ticketId);
                 AnyTicketChanged?.Invoke(ticketId);
                 break;
+            case "transferUpdated":
+                TransferRequestsChanged?.Invoke(ticketId);
+                // No OS notification: the server already sends a regular
+                // notification to the people who have to act.
+                return;
             case "notificationUpdate":
                 NotificationUpdate?.Invoke();
                 // Do NOT fall through to TicketEvent: this is the notification

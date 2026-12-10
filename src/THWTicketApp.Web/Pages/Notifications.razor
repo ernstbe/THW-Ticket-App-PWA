@@ -201,6 +201,10 @@ else
                         item.Date = dt;
                     if (el.TryGetProperty("data", out var dataEl))
                     {
+                        // Group transfer notifications (#group-transfer-approval)
+                        // carry data.kind = transfer:requested|approved|denied|reminder.
+                        if (dataEl.ValueKind == JsonValueKind.Object && dataEl.TryGetProperty("kind", out var kindEl) && kindEl.ValueKind == JsonValueKind.String)
+                            item.Kind = kindEl.GetString();
                         if (dataEl.TryGetProperty("ticket", out var ticketEl))
                         {
                             if (ticketEl.ValueKind == JsonValueKind.Object && ticketEl.TryGetProperty("uid", out var uidEl))
@@ -241,6 +245,12 @@ else
             Realtime.RaiseLocalNotificationUpdate();
         }
 
+        // Requests to decide on (and reminders) open the approval board.
+        if (OpensApprovalBoard(notification.Kind))
+        {
+            Navigation.NavigateTo("approvals");
+            return;
+        }
         // Navigate only via the numeric uid: the {TicketUid:int} route can't match
         // a Mongo _id, so the old TicketId branch always dead-ended at NotFound (#307).
         if (!string.IsNullOrEmpty(notification.TicketUid))
@@ -283,7 +293,18 @@ else
         }
     }
 
-    private static string GetNotificationIcon(NotificationItem n) => n.EventType switch
+    internal static bool OpensApprovalBoard(string? kind) => kind is "transfer:requested" or "transfer:reminder";
+
+    private static string GetNotificationIcon(NotificationItem n) => n.Kind switch
+    {
+        "transfer:requested" => Icons.Material.Filled.MoveUp,
+        "transfer:reminder" => Icons.Material.Filled.Schedule,
+        "transfer:approved" => Icons.Material.Filled.CheckCircle,
+        "transfer:denied" => Icons.Material.Filled.Cancel,
+        _ => GetEventIcon(n)
+    };
+
+    private static string GetEventIcon(NotificationItem n) => n.EventType switch
     {
         "ticket:created" => Icons.Material.Filled.AddCircle,
         "ticket:updated" => Icons.Material.Filled.Edit,
@@ -293,7 +314,16 @@ else
         _ => Icons.Material.Filled.Notifications
     };
 
-    private static Color GetNotificationColor(NotificationItem n) => n.EventType switch
+    private static Color GetNotificationColor(NotificationItem n) => n.Kind switch
+    {
+        "transfer:requested" => Color.Info,
+        "transfer:reminder" => Color.Warning,
+        "transfer:approved" => Color.Success,
+        "transfer:denied" => Color.Error,
+        _ => GetEventColor(n)
+    };
+
+    private static Color GetEventColor(NotificationItem n) => n.EventType switch
     {
         "ticket:created" => Color.Success,
         "ticket:updated" => Color.Info,
@@ -308,6 +338,7 @@ else
         public string? Title { get; set; }
         public string? Description { get; set; }
         public string? EventType { get; set; }
+        public string? Kind { get; set; }
         public string? TicketId { get; set; }
         public string? TicketUid { get; set; }
         public DateTime Date { get; set; }
