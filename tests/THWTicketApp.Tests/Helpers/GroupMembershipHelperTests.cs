@@ -40,23 +40,6 @@ public class GroupMembershipHelperTests
     }
 
     [Fact]
-    public void FilterCreateable_nonAdmin_keepsOwnGroupsOnly()
-    {
-        var groups = new List<Group> { new() { Id = "g-own", Name = "A" }, new() { Id = "g-foreign", Name = "B" } };
-        var filtered = GroupMembershipHelper.FilterCreateable(groups, g => g.Id, true, false, Own);
-        Assert.Equal(["g-own"], filtered.Select(g => g.Id));
-    }
-
-    [Fact]
-    public void FilterCreateable_adminOrV1OrUnknown_keepsAll()
-    {
-        var groups = new List<Group> { new() { Id = "g-own" }, new() { Id = "g-foreign" } };
-        Assert.Equal(2, GroupMembershipHelper.FilterCreateable(groups, g => g.Id, true, true, Own).Count);
-        Assert.Equal(2, GroupMembershipHelper.FilterCreateable(groups, g => g.Id, false, false, Own).Count);
-        Assert.Equal(2, GroupMembershipHelper.FilterCreateable(groups, g => g.Id, true, false, null).Count);
-    }
-
-    [Fact]
     public void IsOverdue_afterFourteenDays()
     {
         var now = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);

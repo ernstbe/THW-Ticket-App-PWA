@@ -13,7 +13,7 @@ public static class GroupMembershipHelper
     /// <summary>
     /// True when <paramref name="groupId"/> is one of the caller's own groups
     /// (direct membership incl. the own private group), as delivered by
-    /// GET /groups?createable=true.
+    /// GET /groups?member=true.
     /// </summary>
     public static bool IsOwnGroup(string? groupId, IReadOnlyCollection<string>? ownGroupIds) =>
         !string.IsNullOrEmpty(groupId) && ownGroupIds != null && ownGroupIds.Contains(groupId);
@@ -32,17 +32,6 @@ public static class GroupMembershipHelper
         // it answers 400 without reason, which the UI turns into the dialog.
         if (ownGroupIds == null) return false;
         return !IsOwnGroup(targetGroupId, ownGroupIds);
-    }
-
-    /// <summary>
-    /// Groups a non-admin may pick when creating a ticket: own groups only.
-    /// Admins (or v1 mode, or an unknown own-group list) get the full list.
-    /// </summary>
-    public static List<T> FilterCreateable<T>(IEnumerable<T> groups, Func<T, string?> idOf, bool transfersSupported, bool isAdmin, IReadOnlyCollection<string>? ownGroupIds)
-    {
-        var list = groups.ToList();
-        if (!transfersSupported || isAdmin || ownGroupIds == null) return list;
-        return list.Where(g => IsOwnGroup(idOf(g), ownGroupIds)).ToList();
     }
 
     public static bool IsOverdue(DateTime createdAtUtc, DateTime nowUtc) =>

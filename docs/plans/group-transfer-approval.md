@@ -65,7 +65,7 @@ Die Regeln (wer darf was) entscheidet das Backend. Die PWA bildet sie ab und fä
 
 ### 3. Ticket erstellen ✅
 
-`AddTicket.razor`: In der Gruppenauswahl stehen nur eigene Gruppen plus die eigene private Gruppe, bei Admins alle. Bietet das Backend `?createable=true` an, wird das genutzt. Ein 403 vom Server führt zu einer verständlichen Meldung.
+~~`AddTicket.razor`: In der Gruppenauswahl stehen nur eigene Gruppen plus die eigene private Gruppe, bei Admins alle.~~ **Zurückgenommen (22.12.2026):** Bearbeiter erreichen ihre Gruppen über Team → Department, nicht über Mitgliedschaft, und bekamen beim Erstellen 403. Die Auswahl zeigt wieder alle sichtbaren Gruppen; das Backend prüft nur die Sichtbarkeit. Ein 403 vom Server führt weiterhin zu einer verständlichen Meldung.
 
 ### 4. Approval Board – `Pages/Approvals.razor` (`/approvals`) ✅
 
@@ -126,7 +126,7 @@ Hinweis: Die TicketDetail-Fälle (Dialog vs. direkt vs. Admin vs. gesperrter Chi
 
 ## Umsetzungsnotizen
 
-- **Eigene Gruppen** ermittelt die PWA über `GET /api/v2/groups?createable=true` (Backend filtert auf Mitgliedschaft), nicht über Mitgliederlisten der Gruppen. `GroupMembershipHelper` arbeitet deshalb mit einer Liste eigener Gruppen-IDs statt mit `(group, userId)`; ist die Liste unbekannt, entscheidet der Server (400 → Dialog).
+- **Eigene Gruppen** ermittelt die PWA über `GET /api/v2/groups?member=true` (Backend filtert auf Mitgliedschaft; `createable=true` liefert seit dem Hotfix alle sichtbaren Gruppen), nicht über Mitgliederlisten der Gruppen. `GroupMembershipHelper` arbeitet deshalb mit einer Liste eigener Gruppen-IDs statt mit `(group, userId)`; ist die Liste unbekannt, entscheidet der Server (400 → Dialog).
 - Statt eines eigenen `TicketUpdateResult` gibt `RequestGroupTransferAsync` ein `GroupChangeResult` zurück (`Moved`, `Requested`, `ReasonMissing`, `Forbidden`, `AlreadyPending`, `NotFound`, `Failed`).
 - `FromGroup`/`ToGroup` nutzen ein eigenes `TransferGroupRef` (Id + Name) statt `PopulatedRef`, damit der Offline-Cache des Boards die Gruppennamen behält.
 - Entscheidungen (Genehmigen/Ablehnen/Zurückziehen) laufen über `GroupTransferService` (Dialoge, Snackbars, 403/409-Texte); Board und Ticket-Banner teilen ihn.

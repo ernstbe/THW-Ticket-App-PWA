@@ -257,7 +257,7 @@ public interface ITrueDeskApiService
     // SupportsGroupTransfers is false in v1 mode: the feature is hidden there
     // and group changes behave as before.
     bool SupportsGroupTransfers { get; }
-    /// <summary>Ids of the groups the caller may create tickets in / move directly into (GET /groups?createable=true). Null on failure.</summary>
+    /// <summary>Ids of the groups the caller may move tickets into without an approval (GET /groups?member=true). Null on failure.</summary>
     Task<List<string>?> GetOwnGroupIdsAsync();
     /// <summary>PUT /tickets/:uid with group + groupTransferReason. Throws HttpRequestException on network failure.</summary>
     Task<GroupChangeResult> RequestGroupTransferAsync(string ticketId, int ticketUid, string groupId, string reason);

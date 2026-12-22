@@ -45,7 +45,7 @@ public class TrueDeskApiServiceTransferTests
     }
 
     [Fact]
-    public async Task GetOwnGroupIdsAsync_callsCreateableFilter()
+    public async Task GetOwnGroupIdsAsync_callsMemberFilter()
     {
         _handler.RespondTo(HttpMethod.Get, u => u.AbsolutePath == "/api/v2/groups", HttpStatusCode.OK,
             """{"success":true,"groups":[{"_id":"g1","name":"A"},{"_id":"g2","name":"B"}]}""");
@@ -53,7 +53,7 @@ public class TrueDeskApiServiceTransferTests
         var ids = await MakeSut().GetOwnGroupIdsAsync();
 
         Assert.Equal(["g1", "g2"], ids);
-        Assert.Contains("createable=true", LastRequest.RequestUri!.Query);
+        Assert.Contains("member=true", LastRequest.RequestUri!.Query);
     }
 
     [Fact]
