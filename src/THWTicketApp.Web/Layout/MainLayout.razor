@@ -215,7 +215,10 @@
                     <tr><td><kbd>T</kbd></td><td>@L.T("shortcuts.tickets")</td></tr>
                     <tr><td><kbd>K</kbd></td><td>@L.T("shortcuts.kanban")</td></tr>
                     <tr><td><kbd>D</kbd></td><td>@L.T("shortcuts.dashboard")</td></tr>
-                    <tr><td><kbd>R</kbd></td><td>@L.T("shortcuts.reports")</td></tr>
+                    @if (_isAdmin)
+                    {
+                        <tr><td><kbd>R</kbd></td><td>@L.T("shortcuts.reports")</td></tr>
+                    }
                     <tr><td><kbd>S</kbd></td><td>@L.T("shortcuts.settings")</td></tr>
                     <tr><td><kbd>/</kbd></td><td>@L.T("shortcuts.search")</td></tr>
                     <tr><td><kbd>?</kbd></td><td>@L.T("shortcuts.help")</td></tr>
@@ -547,7 +550,7 @@
                 case "tickets": Navigation.NavigateTo("tickets"); break;
                 case "dashboard": Navigation.NavigateTo("/"); break;
                 case "settings": Navigation.NavigateTo("settings"); break;
-                case "reports": Navigation.NavigateTo("reports"); break;
+                case "reports": if (_isAdmin) Navigation.NavigateTo("reports"); break;
                 case "search": Navigation.NavigateTo("tickets"); break;
                 case "help": _showShortcutHelp = !_showShortcutHelp; StateHasChanged(); break;
                 case "palette": Palette.Toggle(); break;

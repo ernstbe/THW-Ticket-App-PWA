@@ -1,0 +1,18 @@
+@using THWTicketApp.Shared.Services
+@inject ITrueDeskApiService ApiService
+
+@* Renders its content for admins only. A display aid, not a security boundary:
+   the server checks permissions itself. *@
+
+@if (_isAdmin)
+{
+    @ChildContent
+}
+
+@code {
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private bool _isAdmin;
+
+    protected override async Task OnInitializedAsync() => _isAdmin = await ApiService.IsCurrentUserAdminAsync();
+}
