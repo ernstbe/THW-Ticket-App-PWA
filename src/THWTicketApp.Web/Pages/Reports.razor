@@ -9,11 +9,15 @@
 @using THWTicketApp.Web.Helpers
 @inject ITrueDeskApiService ApiService
 @inject ISnackbar Snackbar
+@inject NavigationManager Navigation
 @inject IJSRuntime JsRuntime
 @inject THWTicketApp.Web.Services.LocalizationService L
 
 <PageTitle>@L.T("nav.reports") - THW Ticket App</PageTitle>
 
+@* Admins only — everyone else is sent to the dashboard. *@
+@if (_isAdmin)
+{
 <div class="d-flex justify-space-between align-center mb-4 flex-wrap gap-2">
     <MudText Typo="Typo.h4">@L.T("nav.reports")</MudText>
     <div class="d-flex gap-2 align-center flex-wrap">
@@ -256,8 +260,10 @@
         </MudCard>
     </MudItem>
 </MudGrid>
+}
 
 @code {
+    private bool _isAdmin;
     private bool _isLoading;
     private bool _isGenerating;
     private string? _generatedReport;
@@ -289,6 +295,12 @@
 
     protected override async Task OnInitializedAsync()
     {
+        _isAdmin = await ApiService.IsCurrentUserAdminAsync();
+        if (!_isAdmin)
+        {
+            Navigation.NavigateTo("", replace: true);
+            return;
+        }
         await LoadReportAsync();
     }
 

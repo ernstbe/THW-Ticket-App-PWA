@@ -120,11 +120,13 @@ else
                        OnClick="@(() => Navigation.NavigateTo("kanban"))">
                 @L.T("nav.kanban")
             </MudButton>
-            <MudButton Variant="Variant.Outlined" Color="Color.Primary" FullWidth="true"
-                       StartIcon="@Icons.Material.Filled.BarChart"
-                       OnClick="@(() => Navigation.NavigateTo("reports"))">
-                @L.T("nav.reports")
-            </MudButton>
+            <AdminOnly>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" FullWidth="true"
+                           StartIcon="@Icons.Material.Filled.BarChart"
+                           OnClick="@(() => Navigation.NavigateTo("reports"))">
+                    @L.T("nav.reports")
+                </MudButton>
+            </AdminOnly>
         </MudPaper>
 
         @* Secondary widgets — hidden on mobile to keep the main ticket list
