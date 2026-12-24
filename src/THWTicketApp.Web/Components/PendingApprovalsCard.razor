@@ -1,0 +1,43 @@
+@using MudBlazor
+@inject THWTicketApp.Web.Services.AppStateService AppState
+@inject THWTicketApp.Web.Services.LocalizationService L
+@inject NavigationManager Navigation
+@implements IDisposable
+
+@*
+    Dashboard hint (#group-transfer-approval): how many tickets wait for approval
+    to be moved into a group the user decides for. Uses the same counter as the
+    navigation badge (kept current by MainLayout) and is hidden while it is 0.
+*@
+
+@if (Count > 0)
+{
+    <MudPaper Elevation="2" Class="pa-4 mb-6" Style="cursor: pointer;" role="link" tabindex="0"
+              @onclick="Open" @onkeydown="OnKeyDown" data-testid="pending-approvals">
+        <div class="d-flex align-center gap-3">
+            <MudIcon Icon="@Icons.Material.Filled.FactCheck" Color="Color.Warning" Size="Size.Large" />
+            <MudText Typo="Typo.h4">@Count</MudText>
+            <MudText Typo="Typo.body1" Class="flex-grow-1">
+                @L.T(Count == 1 ? "dashboard.pending_approvals_one" : "dashboard.pending_approvals")
+            </MudText>
+            <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Color="Color.Default" />
+        </div>
+    </MudPaper>
+}
+
+@code {
+    private int Count => AppState.PendingTransferCount;
+
+    protected override void OnInitialized() => AppState.OnChange += OnAppStateChanged;
+
+    private void OnAppStateChanged() => InvokeAsync(StateHasChanged);
+
+    private void Open() => Navigation.NavigateTo("approvals");
+
+    private void OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") Open();
+    }
+
+    public void Dispose() => AppState.OnChange -= OnAppStateChanged;
+}

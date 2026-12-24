@@ -624,6 +624,8 @@ public class LocalizationService
 
         // Dashboard
         ["dashboard.total"] = "Gesamt",
+        ["dashboard.pending_approvals"] = "Tickets warten auf Freigabe zur Übertragung in deine Gruppe",
+        ["dashboard.pending_approvals_one"] = "Ticket wartet auf Freigabe zur Übertragung in deine Gruppe",
         ["dashboard.open"] = "Offen",
         ["dashboard.in_progress"] = "In Bearbeitung",
         ["dashboard.closed"] = "Geschlossen",
@@ -1517,6 +1519,8 @@ public class LocalizationService
 
         // Dashboard
         ["dashboard.total"] = "Total",
+        ["dashboard.pending_approvals"] = "tickets are waiting for approval to be moved into your group",
+        ["dashboard.pending_approvals_one"] = "ticket is waiting for approval to be moved into your group",
         ["dashboard.open"] = "Open",
         ["dashboard.in_progress"] = "In Progress",
         ["dashboard.closed"] = "Closed",

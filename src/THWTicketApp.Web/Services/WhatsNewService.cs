@@ -157,7 +157,8 @@ public sealed class WhatsNewService
         new WhatsNewEntry(29, "10.12.2026", "Freigabe für Gruppenwechsel",
         [
             "Ein Ticket in eine Gruppe verschieben, in der du nicht Mitglied bist, geht jetzt nur noch mit Begründung: Die Zielgruppe bekommt eine Übertragungsanfrage und entscheidet darüber. Bis dahin bleibt das Ticket in seiner Gruppe und lässt sich normal bearbeiten.",
-            "Unter „Freigaben“ im Menü siehst du eingehende Anfragen (mit Zähler) und deine eigenen. Genehmigen kannst du mit optionalem neuen Bearbeiter, Ablehnen nur mit Begründung. Eigene offene Anfragen kannst du zurückziehen."
+            "Unter „Freigaben“ im Menü siehst du eingehende Anfragen (mit Zähler) und deine eigenen. Genehmigen kannst du mit optionalem neuen Bearbeiter, Ablehnen nur mit Begründung. Eigene offene Anfragen kannst du zurückziehen.",
+            "Das Dashboard zeigt dir, wie viele Tickets auf deine Freigabe warten."
         ])
     ];
 

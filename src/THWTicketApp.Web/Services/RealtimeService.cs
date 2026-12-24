@@ -75,6 +75,13 @@ public class RealtimeService : IAsyncDisposable
 
             var token = await _localStorage.GetItemAsync("auth_token");
             if (string.IsNullOrEmpty(token)) return;
+            // The socket server only knows stored access tokens, not JWTs. A
+            // passkey session holds a JWT; its refresh token is an access token.
+            if (TrueDeskApiService.IsJwt(token))
+            {
+                var refreshToken = await _localStorage.GetItemAsync("auth_refresh_token");
+                if (!string.IsNullOrEmpty(refreshToken)) token = refreshToken;
+            }
 
             _module ??= await _jsRuntime.InvokeAsync<IJSObjectReference>(
                 "import", "./js/realtime-interop.js");

@@ -41,12 +41,12 @@ public class AuthStateProvider : AuthenticationStateProvider
                         var storedUrl = js.Invoke<string?>("localStorage.getItem", "settings_apiurl");
                         if (!string.IsNullOrWhiteSpace(storedUrl))
                         {
-                            _settings.ApiBaseUrl = storedUrl;
+                            _settings.ApiBaseUrl = AppSettings.NormalizeApiUrl(storedUrl);
                         }
                         else
                         {
                             var baseUri = new Uri(_navigation.BaseUri);
-                            _settings.ApiBaseUrl = $"{baseUri.Scheme}://{baseUri.Authority}/api/v1";
+                            _settings.ApiBaseUrl = $"{baseUri.Scheme}://{baseUri.Authority}/api/v2";
                         }
                     }
 

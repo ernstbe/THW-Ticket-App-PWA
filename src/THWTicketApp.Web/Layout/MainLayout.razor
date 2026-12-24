@@ -106,10 +106,14 @@
                 @* Group transfer approvals (#group-transfer-approval), v2 only. *@
                 <MudNavLink Href="approvals" Match="NavLinkMatch.All"
                             Icon="@Icons.Material.Filled.FactCheck">
-                    <MudBadge Content="@AppState.PendingTransferCount" Visible="@(AppState.PendingTransferCount > 0)"
-                              Color="Color.Error" Overlap="false" Origin="Origin.CenterRight" data-testid="approvals-badge">
+                    <div class="d-flex align-center">
                         @L.T("nav.approvals")
-                    </MudBadge>
+                        @if (AppState.PendingTransferCount > 0)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Error" Class="my-0 ml-2"
+                                     data-testid="approvals-badge">@AppState.PendingTransferCount</MudChip>
+                        }
+                    </div>
                 </MudNavLink>
             }
             <MudNavLink Href="notifications" Match="NavLinkMatch.All"

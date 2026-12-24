@@ -217,7 +217,7 @@
                             @L.T("settings.advanced_warning")
                         </MudAlert>
                         <MudTextField @bind-Value="_apiBaseUrl" Label="@L.T("settings.api_url")"
-                                      Placeholder="http://localhost:8118/api/v1"
+                                      Placeholder="http://localhost:8118/api/v2"
                                       Variant="Variant.Outlined" Class="mb-3" />
                         <MudNumericField @bind-Value="_connectionTimeout" Label="@L.T("settings.timeout")"
                                          Min="5" Max="300" Variant="Variant.Outlined" Class="mb-3" T="int" />
@@ -636,7 +636,7 @@
         _selectedColor = await LocalStorage.GetItemAsync("settings_primary_color") ?? "#003399";
 
         var savedUrl = await LocalStorage.GetItemAsync("settings_apiurl");
-        if (!string.IsNullOrEmpty(savedUrl)) _apiBaseUrl = savedUrl;
+        if (!string.IsNullOrEmpty(savedUrl)) _apiBaseUrl = AppSettings.NormalizeApiUrl(savedUrl);
 
         var savedTimeout = await LocalStorage.GetItemAsync("settings_timeout");
         if (int.TryParse(savedTimeout, out var t)) _connectionTimeout = t;
@@ -937,6 +937,7 @@
             Snackbar.Add(L.T("settings.timeout_invalid"), Severity.Warning);
             return;
         }
+        _apiBaseUrl = AppSettings.NormalizeApiUrl(_apiBaseUrl);
         AppSettings.ApiBaseUrl = _apiBaseUrl;
         AppSettings.ConnectionTimeoutSeconds = _connectionTimeout;
         await LocalStorage.SetItemAsync("settings_apiurl", _apiBaseUrl);
@@ -961,6 +962,7 @@
             return;
         }
 
+        _apiBaseUrl = AppSettings.NormalizeApiUrl(_apiBaseUrl);
         AppSettings.ApiBaseUrl = _apiBaseUrl;
         AppSettings.ConnectionTimeoutSeconds = _connectionTimeout;
 
