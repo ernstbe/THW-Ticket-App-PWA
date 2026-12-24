@@ -40,22 +40,20 @@ public class TrueDeskApiService : ITrueDeskApiService
     private string BaseUrl => _settings.ApiBaseUrl.Trim().TrimEnd('/');
     private string ServerUrl => BaseUrl.Replace("/api/v2", "").Replace("/api/v1", "");
     private bool IsV2 => BaseUrl.Contains("/api/v2");
-    // Some endpoints only exist in v1 - use this for those calls
+    // Only login and logout: they issue and revoke the per-device access token
+    // (see AuthenticateAsync). Everything else goes through v2.
     private string V1BaseUrl => ServerUrl + "/api/v1";
     // Newer CRUD endpoints (teams, departments, ticket-templates, calendar,
     // recurring tasks, assets) exist only under v2 regardless of the configured base URL.
     private string V2BaseUrl => ServerUrl + "/api/v2";
 
-    // forceBearer: WebAuthn always mints a v2 JWT (there is no v1
-    // equivalent), regardless of whether ApiBaseUrl is currently configured
-    // for v1 or v2 — so a WebAuthn-issued token must always ride the
-    // Authorization: Bearer header, never the v1 accesstoken header (that
-    // header is looked up against stored DB accessTokens, not JWTs, and
-    // would just 401). Auto-refresh (SendWithAutoRefreshAsync) is still
-    // gated on IsV2, so in a v1-configured install a WebAuthn session simply
-    // isn't refreshed and expires after the JWT's TTL — an accepted
-    // limitation of a v2-only feature running before the v1→v2 flip.
-    private void SetAuthHeader(string? token, bool forceBearer = false)
+    internal static bool IsJwt(string token) => token.Count(c => c == '.') == 2;
+
+    // The header follows the token, not the configured URL: passkey logins
+    // yield a JWT (Authorization: Bearer), password logins a per-device access
+    // token (accesstoken header). The v2 API accepts both, so sessions from
+    // before the v1→v2 switch keep working without a new login.
+    private void SetAuthHeader(string? token)
     {
         // Remove old headers
         _httpClient.DefaultRequestHeaders.Authorization = null;
@@ -64,7 +62,7 @@ public class TrueDeskApiService : ITrueDeskApiService
 
         if (!string.IsNullOrEmpty(token))
         {
-            if (IsV2 || forceBearer)
+            if (IsJwt(token))
                 _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
             else
                 _httpClient.DefaultRequestHeaders.Add("accesstoken", token);
@@ -86,26 +84,21 @@ public class TrueDeskApiService : ITrueDeskApiService
 
             var payload = new { username, password, deviceId };
             var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            var response = await _httpClient.PostAsync($"{BaseUrl}/login", content);
+            // Deliberately the v1 login, even though all other calls use v2: it
+            // creates the per-device access token that live updates (Socket.IO),
+            // the session list and logout work with. POST /api/v2/login only
+            // returns a short-lived JWT, and no refresh token for accounts
+            // without the legacy accessToken field — those users would be
+            // signed out as soon as the JWT expires.
+            var response = await _httpClient.PostAsync($"{V1BaseUrl}/login", content);
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadAsStringAsync();
                 var doc = JsonDocument.Parse(json);
 
-                if (IsV2)
-                {
-                    // v2 returns { token, refreshToken }
-                    _authToken = doc.RootElement.TryGetProperty("token", out var tokenEl)
-                        ? tokenEl.GetString() : null;
-                    _refreshToken = doc.RootElement.TryGetProperty("refreshToken", out var rtEl)
-                        ? rtEl.GetString() : null;
-                }
-                else
-                {
-                    // v1 returns { accessToken }
-                    _authToken = doc.RootElement.TryGetProperty("accessToken", out var atEl)
-                        ? atEl.GetString() : null;
-                }
+                _authToken = doc.RootElement.TryGetProperty("accessToken", out var atEl)
+                    ? atEl.GetString() : null;
+                _refreshToken = null; // access tokens don't expire on a timer
 
                 SetAuthHeader(_authToken);
 
@@ -113,44 +106,6 @@ public class TrueDeskApiService : ITrueDeskApiService
                     userEl.TryGetProperty("_id", out var idEl))
                 {
                     CurrentUserId = idEl.GetString();
-                }
-
-                // v2: extract user info from JWT payload if not in response
-                if (CurrentUserId == null && !string.IsNullOrEmpty(_authToken))
-                {
-                    try
-                    {
-                        var parts = _authToken.Split('.');
-                        if (parts.Length == 3)
-                        {
-                            // JWT payloads are base64URL, not standard base64:
-                            // translate the URL-safe alphabet back before decoding.
-                            // Without this, Convert.FromBase64String throws on the
-                            // '-'/'_' present in essentially any real payload, the
-                            // throw is swallowed, and CurrentUserId stays null
-                            // (owner:null on create, empty auth_userid) — #203.
-                            var payload64 = parts[1]
-                                .Replace('-', '+')
-                                .Replace('_', '/');
-                            // Fix base64 padding
-                            switch (payload64.Length % 4)
-                            {
-                                case 2: payload64 += "=="; break;
-                                case 3: payload64 += "="; break;
-                            }
-                            var payloadBytes = Convert.FromBase64String(payload64);
-                            var payloadJson = Encoding.UTF8.GetString(payloadBytes);
-                            using var jwtDoc = JsonDocument.Parse(payloadJson);
-                            if (jwtDoc.RootElement.TryGetProperty("user", out var jwtUser))
-                            {
-                                if (jwtUser.TryGetProperty("_id", out var jwtId))
-                                    CurrentUserId = jwtId.GetString();
-                                if (jwtUser.TryGetProperty("fullname", out var jwtName))
-                                    username = jwtName.GetString() ?? username;
-                            }
-                        }
-                    }
-                    catch { /* JWT parsing optional */ }
                 }
 
                 CurrentUsername = username;
@@ -251,7 +206,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         {
             var payload = new { refreshToken = _refreshToken };
             var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            var response = await _httpClient.PostAsync($"{BaseUrl}/token", content);
+            var response = await _httpClient.PostAsync($"{V2BaseUrl}/token", content);
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadAsStringAsync();
@@ -473,7 +428,7 @@ public class TrueDeskApiService : ITrueDeskApiService
             _refreshToken = doc.RootElement.TryGetProperty("refreshToken", out var rtEl) ? rtEl.GetString() : null;
             if (string.IsNullOrEmpty(_authToken)) return false;
 
-            SetAuthHeader(_authToken, forceBearer: true);
+            SetAuthHeader(_authToken);
             CurrentUsername = username;
             CurrentUserId = ExtractUserIdFromJwt(_authToken);
 
@@ -494,9 +449,8 @@ public class TrueDeskApiService : ITrueDeskApiService
         catch { return false; }
     }
 
-    // Shared with AuthenticateAsync's v2 JWT-payload fallback (#203): JWT
-    // payloads are base64url, and the "user._id" claim is where trudesk
-    // puts it.
+    // JWT payloads are base64url, not standard base64 (#203); trudesk puts the
+    // user id into the "user._id" claim.
     private static string? ExtractUserIdFromJwt(string jwt)
     {
         try
@@ -520,27 +474,41 @@ public class TrueDeskApiService : ITrueDeskApiService
     }
 
     // Tickets
+    // scope=groups: list every ticket in the user's groups. Without it v2
+    // limits accounts without tickets:viewall (role "User") to their own.
     public async Task<string> GetTicketsAsync()
     {
-        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{BaseUrl}/tickets?limit=1000"));
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{BaseUrl}/tickets?scope=groups&limit=1000"));
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsStringAsync();
     }
 
     public async Task<string> GetTicketsPagedAsync(int page = 0, int limit = 50)
     {
-        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{BaseUrl}/tickets?page={page}&limit={limit}"));
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{BaseUrl}/tickets?scope=groups&page={page}&limit={limit}"));
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsStringAsync();
     }
 
     public async Task<string> GetTicketsFilteredAsync(string? status = null, bool? assignedSelf = null, int limit = 1000)
     {
-        var queryParts = new List<string> { $"limit={limit}" };
-        if (!string.IsNullOrEmpty(status))
-            queryParts.Add($"status={Uri.EscapeDataString(status)}");
-        if (assignedSelf == true)
-            queryParts.Add("assignedself=true");
+        var queryParts = new List<string> { "scope=groups", $"limit={limit}" };
+        if (IsV2)
+        {
+            // v2 has no status/assignedself parameters; both go into the filter.
+            var filter = new Dictionary<string, object?>();
+            if (!string.IsNullOrEmpty(status)) filter["status"] = new[] { status };
+            if (assignedSelf == true) filter["assignee"] = new[] { CurrentUserId };
+            if (filter.Count > 0)
+                queryParts.Add($"type=filter&filter={Uri.EscapeDataString(JsonSerializer.Serialize(filter))}");
+        }
+        else
+        {
+            if (!string.IsNullOrEmpty(status))
+                queryParts.Add($"status={Uri.EscapeDataString(status)}");
+            if (assignedSelf == true)
+                queryParts.Add("assignedself=true");
+        }
         var query = string.Join("&", queryParts);
         var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{BaseUrl}/tickets?{query}"));
         response.EnsureSuccessStatusCode();
@@ -550,19 +518,12 @@ public class TrueDeskApiService : ITrueDeskApiService
     public async Task<string> SearchTicketsAsync(string query)
     {
         var encoded = Uri.EscapeDataString(query);
-        // v2 uses Elasticsearch endpoint (with MongoDB fallback), v1 uses ticket search
-        if (IsV2)
-        {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{BaseUrl}/es/search?search={encoded}"));
-            response.EnsureSuccessStatusCode();
-            return await response.Content.ReadAsStringAsync();
-        }
-        else
-        {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{BaseUrl}/tickets/search?search={encoded}"));
-            response.EnsureSuccessStatusCode();
-            return await response.Content.ReadAsStringAsync();
-        }
+        // Not /es/search: that one returns the raw Elasticsearch response
+        // ({ hits: ... }) instead of { tickets: [...] } and leaves out the
+        // caller's own private group.
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/tickets/search?search={encoded}"));
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync();
     }
 
     public async Task<string> GetTicketAsync(string ticketUid)
@@ -798,7 +759,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         // Ticket id is in the URL, ownerId is taken from req.user server-side —
         // we don't pass them as form fields (would be ignored anyway).
         var response = await SendWithAutoRefreshAsync(() => _httpClient.PostAsync(
-            $"{V1BaseUrl}/tickets/{ticketId}/attachments", BuildFilePart(bytes, mime, fileName)));
+            $"{V2BaseUrl}/tickets/{ticketId}/attachments", BuildFilePart(bytes, mime, fileName)));
         return response.IsSuccessStatusCode;
     }
 
@@ -843,9 +804,9 @@ public class TrueDeskApiService : ITrueDeskApiService
 
     public async Task<bool> DeleteAttachmentAsync(string ticketId, string attachmentId)
     {
-        // /tickets/:tid/attachments/remove/:aid only exists in v1
+        // Attachment routes match on the Mongo _id in v2 as well, not the uid.
         var response = await SendWithAutoRefreshAsync(() => _httpClient.DeleteAsync(
-            $"{V1BaseUrl}/tickets/{ticketId}/attachments/remove/{attachmentId}"));
+            $"{V2BaseUrl}/tickets/{ticketId}/attachments/remove/{attachmentId}"));
         return response.IsSuccessStatusCode;
     }
 
@@ -859,7 +820,8 @@ public class TrueDeskApiService : ITrueDeskApiService
 
     public async Task<string> GetUsersAsync()
     {
-        var endpoint = IsV2 ? $"{BaseUrl}/accounts" : $"{BaseUrl}/users";
+        // v2 defaults to customers only, 25 per page — ask for everyone.
+        var endpoint = IsV2 ? $"{BaseUrl}/accounts?type=all&limit=-1" : $"{BaseUrl}/users";
         var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync(endpoint));
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsStringAsync();
@@ -890,8 +852,7 @@ public class TrueDeskApiService : ITrueDeskApiService
 
     public async Task<string> GetTagsAsync()
     {
-        // Tags only exist in v1 — there is no v2 /tags endpoint
-        var endpoint = $"{V1BaseUrl}/tickets/tags";
+        var endpoint = $"{V2BaseUrl}/tickets/tags";
         var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync(endpoint));
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsStringAsync();
@@ -906,9 +867,8 @@ public class TrueDeskApiService : ITrueDeskApiService
 
     public async Task<string> GetTicketsByGroupAsync(string groupId, int page = 0, int limit = 50)
     {
-        // /tickets/group/:id only exists in v1
         var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync(
-            $"{V1BaseUrl}/tickets/group/{groupId}?page={page}&limit={limit}"));
+            $"{V2BaseUrl}/tickets/group/{groupId}?page={page}&limit={limit}"));
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadAsStringAsync();
     }
@@ -966,9 +926,8 @@ public class TrueDeskApiService : ITrueDeskApiService
         if (string.IsNullOrEmpty(notificationId)) return false;
         try
         {
-            // v1 endpoint — server-side patch landed in trudesk PR #47.
             var response = await SendWithAutoRefreshAsync(() =>
-                _httpClient.PostAsync($"{V1BaseUrl}/users/notifications/{notificationId}/markRead", null));
+                _httpClient.PostAsync($"{V2BaseUrl}/notifications/{Uri.EscapeDataString(notificationId)}/read", null));
             return response.IsSuccessStatusCode;
         }
         catch { return false; }
@@ -979,7 +938,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         try
         {
             var response = await SendWithAutoRefreshAsync(() =>
-                _httpClient.PostAsync($"{V1BaseUrl}/users/notifications/markAllRead", null));
+                _httpClient.PostAsync($"{V2BaseUrl}/notifications/read-all", null));
             if (!response.IsSuccessStatusCode) return 0;
             var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
@@ -1768,7 +1727,7 @@ public class TrueDeskApiService : ITrueDeskApiService
     {
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V1BaseUrl}/account/sessions"));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/account/sessions"));
             if (!response.IsSuccessStatusCode) return new List<SessionInfo>();
             var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
@@ -1801,7 +1760,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         if (string.IsNullOrWhiteSpace(deviceId)) return false;
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.DeleteAsync($"{V1BaseUrl}/account/sessions/{Uri.EscapeDataString(deviceId)}"));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.DeleteAsync($"{V2BaseUrl}/account/sessions/{Uri.EscapeDataString(deviceId)}"));
             return response.IsSuccessStatusCode;
         }
         catch { return false; }
@@ -1811,18 +1770,18 @@ public class TrueDeskApiService : ITrueDeskApiService
     {
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.DeleteAsync($"{V1BaseUrl}/account/sessions"));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.DeleteAsync($"{V2BaseUrl}/account/sessions"));
             return response.IsSuccessStatusCode;
         }
         catch { return false; }
     }
 
-    // ── Web Push (v1) ───────────────────────────────────────────────────
+    // ── Web Push ─────────────────────────────────────────────────────
     public async Task<string?> GetWebPushVapidPublicKeyAsync()
     {
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V1BaseUrl}/account/push/vapid-public"));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/account/push/vapid-public"));
             if (!response.IsSuccessStatusCode) return null;
             using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             return doc.RootElement.TryGetProperty("publicKey", out var k) ? k.GetString() : null;
@@ -1844,7 +1803,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.PostAsync($"{V1BaseUrl}/account/push/subscribe", content));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.PostAsync($"{V2BaseUrl}/account/push/subscribe", content));
             return response.IsSuccessStatusCode;
         }
         catch { return false; }
@@ -1858,7 +1817,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         {
             var response = await SendWithAutoRefreshAsync(() =>
             {
-                var req = new HttpRequestMessage(HttpMethod.Delete, $"{V1BaseUrl}/account/push/subscribe")
+                var req = new HttpRequestMessage(HttpMethod.Delete, $"{V2BaseUrl}/account/push/subscribe")
                 {
                     Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
                 };
@@ -1869,7 +1828,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         catch { return false; }
     }
 
-    // ── Bug reports (v1) ────────────────────────────────────────────────
+    // ── Bug reports ──────────────────────────────────────────────────
     public async Task<bool> SubmitBugReportAsync(string title, string? description, Dictionary<string, object?>? context)
     {
         if (string.IsNullOrWhiteSpace(title)) return false;
@@ -1877,7 +1836,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.PostAsync($"{V1BaseUrl}/bug-reports", content));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.PostAsync($"{V2BaseUrl}/bug-reports", content));
             return response.IsSuccessStatusCode;
         }
         catch { return false; }
@@ -1887,7 +1846,7 @@ public class TrueDeskApiService : ITrueDeskApiService
     {
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V1BaseUrl}/bug-reports"));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/bug-reports"));
             if (!response.IsSuccessStatusCode) return new();
             using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             if (!doc.RootElement.TryGetProperty("reports", out var arr)) return new();
@@ -1907,7 +1866,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         {
             var response = await SendWithAutoRefreshAsync(() =>
             {
-                var req = new HttpRequestMessage(HttpMethod.Patch, $"{V1BaseUrl}/bug-reports/{id}") { Content = content };
+                var req = new HttpRequestMessage(HttpMethod.Patch, $"{V2BaseUrl}/bug-reports/{id}") { Content = content };
                 return _httpClient.SendAsync(req);
             });
             return response.IsSuccessStatusCode;
@@ -1920,7 +1879,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         if (string.IsNullOrWhiteSpace(id)) return false;
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.DeleteAsync($"{V1BaseUrl}/bug-reports/{id}"));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.DeleteAsync($"{V2BaseUrl}/bug-reports/{id}"));
             return response.IsSuccessStatusCode;
         }
         catch { return false; }
@@ -1934,10 +1893,11 @@ public class TrueDeskApiService : ITrueDeskApiService
         if (!IsAuthenticated) return false;
         try
         {
-            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V1BaseUrl}/login"));
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/login"));
             if (!response.IsSuccessStatusCode) return false;
             using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            if (!doc.RootElement.TryGetProperty("user", out var user)) return false;
+            // GET /api/v2/login returns the bare user document.
+            var user = doc.RootElement.TryGetProperty("user", out var wrapped) ? wrapped : doc.RootElement;
             if (!user.TryGetProperty("role", out var role)) return false;
             string? normalized = null;
             if (role.ValueKind == JsonValueKind.Object && role.TryGetProperty("normalized", out var n))
@@ -1949,6 +1909,174 @@ public class TrueDeskApiService : ITrueDeskApiService
         {
             return false;
         }
+    }
+
+    // ─── Group transfer approval (trudesk-thw #group-transfer-approval) ───
+    // v2-only feature. The request itself rides the regular ticket PUT
+    // (BaseUrl, which is v2 when SupportsGroupTransfers is true); list and
+    // decision endpoints live under V2BaseUrl.
+
+    public bool SupportsGroupTransfers => IsV2;
+
+    private static readonly JsonSerializerOptions TransferJsonOptions = new() { PropertyNameCaseInsensitive = true };
+
+    public async Task<string> GetTransferTargetGroupsAsync()
+    {
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/groups?scope=transfer"));
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync();
+    }
+
+    public async Task<List<string>?> GetOwnGroupIdsAsync()
+    {
+        try
+        {
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/groups?member=true"));
+            if (!response.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            if (!doc.RootElement.TryGetProperty("groups", out var groups) || groups.ValueKind != JsonValueKind.Array)
+                return null;
+            var ids = new List<string>();
+            foreach (var g in groups.EnumerateArray())
+            {
+                if (g.ValueKind == JsonValueKind.Object && g.TryGetProperty("_id", out var idEl) && idEl.ValueKind == JsonValueKind.String)
+                    ids.Add(idEl.GetString()!);
+            }
+            return ids;
+        }
+        catch (HttpRequestException) { return null; }
+        catch (JsonException) { return null; }
+    }
+
+    public async Task<GroupChangeResult> RequestGroupTransferAsync(string ticketId, int ticketUid, string groupId, string reason)
+    {
+        var ticketData = new Dictionary<string, object?>
+        {
+            ["group"] = groupId,
+            ["groupTransferReason"] = reason
+        };
+        object payload = IsV2 ? new { ticket = ticketData } : ticketData;
+        var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+        var identifier = IsV2 ? ticketUid.ToString() : ticketId;
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.PutAsync($"{BaseUrl}/tickets/{identifier}", content));
+        var body = await response.Content.ReadAsStringAsync();
+        var status = (int)response.StatusCode;
+        var outcome = status switch
+        {
+            202 => GroupChangeOutcome.Requested,
+            >= 200 and < 300 => GroupChangeOutcome.Moved,
+            400 => GroupChangeOutcome.ReasonMissing,
+            403 => GroupChangeOutcome.Forbidden,
+            404 => GroupChangeOutcome.NotFound,
+            409 => GroupChangeOutcome.AlreadyPending,
+            _ => GroupChangeOutcome.Failed
+        };
+        if (outcome == GroupChangeOutcome.Requested)
+            return new GroupChangeResult(outcome, ParseTransferRequest(body, "transferRequest"));
+        if (outcome == GroupChangeOutcome.Moved)
+            return new GroupChangeResult(outcome);
+        LastError = $"{status}: {body}";
+        return new GroupChangeResult(outcome, null, ExtractApiError(body));
+    }
+
+    public async Task<THWTicketApp.Shared.Models.Responses.GetTransferRequestsResponse?> GetTransferRequestsAsync(string box, GroupTransferStatus? status = null, int page = 0, int limit = 50)
+    {
+        var query = $"box={Uri.EscapeDataString(box)}&page={page}&limit={limit}";
+        if (status is { } st && st != GroupTransferStatus.Unknown)
+            query += "&status=" + GroupTransferRequest.ToQueryValue(st);
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/transfer-requests?{query}"));
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadAsStringAsync();
+        return JsonSerializer.Deserialize<THWTicketApp.Shared.Models.Responses.GetTransferRequestsResponse>(json, TransferJsonOptions);
+    }
+
+    public async Task<int> GetPendingTransferCountAsync()
+    {
+        if (!SupportsGroupTransfers || !IsAuthenticated) return 0;
+        try
+        {
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/transfer-requests/count"));
+            if (!response.IsSuccessStatusCode) return 0;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return doc.RootElement.TryGetProperty("count", out var c) && c.TryGetInt32(out var n) ? n : 0;
+        }
+        catch (HttpRequestException) { return 0; }
+        catch (JsonException) { return 0; }
+    }
+
+    public async Task<GroupTransferRequest?> GetTicketTransferRequestAsync(int ticketUid)
+    {
+        try
+        {
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/tickets/{ticketUid}/transfer-request"));
+            if (!response.IsSuccessStatusCode) return null;
+            return ParseTransferRequest(await response.Content.ReadAsStringAsync(), "transferRequest");
+        }
+        catch (HttpRequestException) { return null; }
+    }
+
+    public async Task<List<GroupTransferRequest>> GetTicketTransferHistoryAsync(int ticketUid)
+    {
+        try
+        {
+            var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/tickets/{ticketUid}/transfer-requests"));
+            if (!response.IsSuccessStatusCode) return [];
+            var parsed = JsonSerializer.Deserialize<THWTicketApp.Shared.Models.Responses.GetTransferRequestsResponse>(
+                await response.Content.ReadAsStringAsync(), TransferJsonOptions);
+            return parsed?.TransferRequests ?? [];
+        }
+        catch (HttpRequestException) { return []; }
+        catch (JsonException) { return []; }
+    }
+
+    public Task<TransferDecisionResult> ApproveTransferAsync(string requestId, string? assigneeId) =>
+        PostTransferDecisionAsync(requestId, "approve",
+            string.IsNullOrEmpty(assigneeId) ? new Dictionary<string, object?>() : new Dictionary<string, object?> { ["assigneeId"] = assigneeId });
+
+    public Task<TransferDecisionResult> DenyTransferAsync(string requestId, string comment) =>
+        PostTransferDecisionAsync(requestId, "deny", new Dictionary<string, object?> { ["comment"] = comment });
+
+    public Task<TransferDecisionResult> WithdrawTransferAsync(string requestId) =>
+        PostTransferDecisionAsync(requestId, "withdraw", new Dictionary<string, object?>());
+
+    private async Task<TransferDecisionResult> PostTransferDecisionAsync(string requestId, string action, Dictionary<string, object?> body)
+    {
+        var content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.PostAsync(
+            $"{V2BaseUrl}/transfer-requests/{Uri.EscapeDataString(requestId)}/{action}", content));
+        var json = await response.Content.ReadAsStringAsync();
+        var status = (int)response.StatusCode;
+        if (response.IsSuccessStatusCode)
+            return new TransferDecisionResult(true, status, ParseTransferRequest(json, "transferRequest"));
+        LastError = $"{status}: {json}";
+        return new TransferDecisionResult(false, status, null, ExtractApiError(json));
+    }
+
+    private static GroupTransferRequest? ParseTransferRequest(string json, string property)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty(property, out var el) && el.ValueKind == JsonValueKind.Object)
+                return JsonSerializer.Deserialize<GroupTransferRequest>(el.GetRawText(), TransferJsonOptions);
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
+    private static string? ExtractApiError(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("error", out var e))
+            {
+                if (e.ValueKind == JsonValueKind.String) return e.GetString();
+                if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String) return m.GetString();
+            }
+        }
+        catch (JsonException) { }
+        return null;
     }
 
     public async Task<bool> UpdatePasswordAsync(string currentPassword, string newPassword, string confirmPassword)
@@ -1966,7 +2094,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         return response.IsSuccessStatusCode;
     }
 
-    // ── Public registration (v1, no auth required) ──────────────────────
+    // ── Public registration (no auth required) ──────────────────────
 
     public async Task<string?> GetCaptchaSvgAsync()
     {
@@ -1986,7 +2114,7 @@ public class TrueDeskApiService : ITrueDeskApiService
         {
             var payload = new { email, captcha };
             var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            var response = await _httpClient.PostAsync($"{V1BaseUrl}/public/users/checkemail", content);
+            var response = await _httpClient.PostAsync($"{V2BaseUrl}/public/users/checkemail", content);
             var json = await response.Content.ReadAsStringAsync();
             var doc = JsonDocument.Parse(json);
 
@@ -2012,7 +2140,7 @@ public class TrueDeskApiService : ITrueDeskApiService
                 captcha
             };
             var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            var response = await _httpClient.PostAsync($"{V1BaseUrl}/public/account/create", content);
+            var response = await _httpClient.PostAsync($"{V2BaseUrl}/public/account/create", content);
             var json = await response.Content.ReadAsStringAsync();
             var doc = JsonDocument.Parse(json);
 

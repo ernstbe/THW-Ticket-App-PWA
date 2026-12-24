@@ -38,6 +38,72 @@ public class TrueDeskApiServiceTests
     }
 
     // -----------------------------------------------------------------
+    // v2 switch: nothing but login/logout may still use /api/v1
+    // -----------------------------------------------------------------
+
+    [Fact]
+    public async Task V2Mode_sendsNoRequestToV1()
+    {
+        var sut = MakeV2Sut();
+        _handler.SetDefault(HttpStatusCode.OK, "{\"success\":true}");
+
+        await sut.GetTicketsAsync();
+        await sut.GetTicketsPagedAsync();
+        await sut.SearchTicketsAsync("funk");
+        await sut.GetTicketRawAsync("1");
+        await sut.GetUsersAsync();
+        await sut.GetAssigneesAsync();
+        await sut.GetTicketTypesAsync();
+        await sut.GetStatusesAsync();
+        await sut.GetTagsAsync();
+        await sut.GetGroupsAsync();
+        await sut.GetTicketsByGroupAsync("g1");
+        await sut.CreateTicketAsync("s", "i", null, null, "g1", null);
+        await sut.DeleteTicketAsync("t1", 1);
+        await sut.UploadAttachmentAsync("t1", new MemoryStream([1]), "a.png");
+        await sut.DeleteAttachmentAsync("t1", "a1");
+        await sut.MarkNotificationReadAsync("n1");
+        await sut.MarkAllNotificationsReadAsync();
+        await sut.GetSessionsAsync();
+        await sut.RevokeSessionAsync("d1");
+        await sut.RevokeAllOtherSessionsAsync();
+        await sut.GetWebPushVapidPublicKeyAsync();
+        await sut.SubscribeWebPushAsync("e", "p", "a", null, null);
+        await sut.UnsubscribeWebPushAsync("e");
+        await sut.SubmitBugReportAsync("t", null, null);
+        await sut.ListBugReportsAsync();
+        await sut.SetBugReportResolvedAsync("b1", true);
+        await sut.DeleteBugReportAsync("b1");
+        await sut.CheckEmailAsync("a@host.test", "c");
+        await sut.RegisterAsync("u", "f", "a@host.test", "p", "c");
+
+        Assert.Equal(29, _handler.Requests.Count);
+        Assert.All(_handler.Requests, r => Assert.StartsWith("/api/v2/", r.RequestUri!.AbsolutePath));
+    }
+
+    [Fact]
+    public async Task GetTicketsAsync_v2_asksForAllTicketsInTheUsersGroups()
+    {
+        await MakeV2Sut().GetTicketsAsync();
+        Assert.Contains("scope=groups", LastRequest.RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task SearchTicketsAsync_v2_usesTicketSearchNotElasticsearch()
+    {
+        await MakeV2Sut().SearchTicketsAsync("funk gerät");
+        Assert.Equal("/api/v2/tickets/search", LastRequest.RequestUri!.AbsolutePath);
+        Assert.Equal("?search=funk%20ger%C3%A4t", LastRequest.RequestUri.Query);
+    }
+
+    [Fact]
+    public async Task GetUsersAsync_v2_asksForAllAccounts()
+    {
+        await MakeV2Sut().GetUsersAsync();
+        Assert.Equal("?type=all&limit=-1", LastRequest.RequestUri!.Query);
+    }
+
+    // -----------------------------------------------------------------
     // Assignees
     // -----------------------------------------------------------------
 
@@ -1350,14 +1416,14 @@ public class TrueDeskApiServiceTests
     // -----------------------------------------------------------------
 
     [Fact]
-    public async Task MarkNotificationReadAsync_postsToV1MarkReadEndpoint()
+    public async Task MarkNotificationReadAsync_postsToV2ReadEndpoint()
     {
         _handler.SetDefault(HttpStatusCode.OK);
         var ok = await _sut.MarkNotificationReadAsync("abc123");
 
         Assert.True(ok);
         Assert.Equal(HttpMethod.Post, LastRequest.Method);
-        Assert.Equal("/api/v1/users/notifications/abc123/markRead", LastRequest.RequestUri!.AbsolutePath);
+        Assert.Equal("/api/v2/notifications/abc123/read", LastRequest.RequestUri!.AbsolutePath);
     }
 
     [Fact]
@@ -1384,7 +1450,7 @@ public class TrueDeskApiServiceTests
 
         Assert.Equal(7, count);
         Assert.Equal(HttpMethod.Post, LastRequest.Method);
-        Assert.Equal("/api/v1/users/notifications/markAllRead", LastRequest.RequestUri!.AbsolutePath);
+        Assert.Equal("/api/v2/notifications/read-all", LastRequest.RequestUri!.AbsolutePath);
     }
 
     [Fact]

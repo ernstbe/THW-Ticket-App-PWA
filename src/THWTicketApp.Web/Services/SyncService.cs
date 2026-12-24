@@ -170,6 +170,31 @@ public class SyncService : ISyncService
             TicketUpdatedAt = ticketUpdatedAt?.ToString("O")
         });
 
+    public Task EnqueueRequestGroupTransferAsync(string ticketId, int ticketUid, string groupId, string reason, DateTime? ticketUpdatedAt = null) =>
+        EnqueueAsync(new PendingActionDto
+        {
+            ActionType = "RequestGroupTransfer",
+            TicketId = ticketId,
+            TicketUid = ticketUid,
+            GroupId = groupId,
+            Content = reason,
+            TicketUpdatedAt = ticketUpdatedAt?.ToString("O")
+        });
+
+    public async Task<string?> GetQueuedGroupTransferAsync(int ticketUid)
+    {
+        try
+        {
+            var json = await _indexedDb.GetPendingActionsAsync();
+            var actions = JsonSerializer.Deserialize<PendingActionDto[]>(json, JsonOptions) ?? [];
+            return actions.LastOrDefault(a => a.ActionType == "RequestGroupTransfer" && a.TicketUid == ticketUid && !a.IsConflicted)?.GroupId;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public Task EnqueueDeleteTicketAsync(string ticketId, int ticketUid, DateTime? ticketUpdatedAt = null) =>
         EnqueueAsync(new PendingActionDto
         {
@@ -325,6 +350,41 @@ public class SyncService : ISyncService
 
                 try
                 {
+                    // Group transfer requests have their own outcome mapping
+                    // (202 / 409 / 403 / already moved) instead of the generic
+                    // updated-timestamp conflict check: they never overwrite
+                    // ticket fields (#group-transfer-approval).
+                    if (action.ActionType == "RequestGroupTransfer")
+                    {
+                        var transfer = await ApplyRequestGroupTransferAsync(action);
+                        if (transfer.Conflict is { } tc)
+                        {
+                            await _indexedDb.MarkActionConflictedAsync(action.Id, tc.Reason, tc.Type.ToString());
+                            var tpa = ToPendingAction(action);
+                            tpa.IsConflicted = true;
+                            tpa.ConflictReason = tc.Reason;
+                            tpa.ConflictType = tc.Type;
+                            ConflictDetected?.Invoke(tpa);
+                            await AppendLogAsync("warn", action, $"Conflict ({tc.Type}): {tc.Reason}");
+                            Block(action);
+                            allSuccess = false;
+                        }
+                        else if (transfer.Done)
+                        {
+                            if (action.Id > 0)
+                                await _indexedDb.RemovePendingActionAsync(action.Id);
+                            await AppendLogAsync("info", action, transfer.Message ?? "Synced successfully");
+                            await RefreshSameTicketBaselinesAsync(action, actions, i + 1);
+                        }
+                        else
+                        {
+                            Block(action);
+                            allSuccess = false;
+                            await HandleFailureAsync(action, transfer.Message ?? "API call returned failure", null);
+                        }
+                        continue;
+                    }
+
                     // Conflict detection for actions targeting an existing ticket
                     if (NeedsConflictCheck(action))
                     {
@@ -446,8 +506,60 @@ public class SyncService : ISyncService
         "UploadAttachment" => await ApplyUploadAttachmentAsync(action),
         "AddTag" => await _apiService.AddTagToTicketAsync(action.TicketId!, action.TicketUid, action.TagId!),
         "RemoveTag" => await _apiService.RemoveTagFromTicketAsync(action.TicketId!, action.TicketUid, action.TagId!),
+        "RequestGroupTransfer" => (await ApplyRequestGroupTransferAsync(action)).Done,
         _ => false
     };
+
+    internal sealed record TransferApplyResult(bool Done, ConflictResult? Conflict = null, string? Message = null);
+
+    // Sends a queued transfer request. Done = request filed (202), ticket moved
+    // directly (200, e.g. the user became a member meanwhile) or the ticket is
+    // already in the target group (silently discarded). 409 / 403 / 404 become
+    // conflicts the user resolves on the SyncConflicts page; everything else
+    // is a transient failure for the retry schedule.
+    internal async Task<TransferApplyResult> ApplyRequestGroupTransferAsync(PendingActionDto action)
+    {
+        if (string.IsNullOrEmpty(action.GroupId) || string.IsNullOrWhiteSpace(action.Content))
+            return new TransferApplyResult(false, null, "Unvollständige Übertragungsanfrage");
+
+        var (statusCode, body) = await _apiService.GetTicketRawAsync(action.TicketUid.ToString());
+        if (statusCode == 404 || (statusCode is >= 200 and < 300 && IsTicketMissing(body)))
+            return new TransferApplyResult(false, new ConflictResult(ConflictType.TicketDeleted,
+                "Das Ticket wurde serverseitig gelöscht, seit die Anfrage erstellt wurde."));
+        if (statusCode is 401 or 403)
+            return new TransferApplyResult(false, new ConflictResult(ConflictType.PermissionRevoked,
+                "Keine Berechtigung mehr für dieses Ticket."));
+        if (statusCode is >= 200 and < 300 && CurrentGroupId(body) == action.GroupId)
+            return new TransferApplyResult(true, null, "Ticket ist bereits in der Zielgruppe — Anfrage verworfen");
+
+        var result = await _apiService.RequestGroupTransferAsync(action.TicketId ?? string.Empty, action.TicketUid, action.GroupId, action.Content!);
+        return result.Outcome switch
+        {
+            GroupChangeOutcome.Requested => new TransferApplyResult(true, null, "Übertragungsanfrage gesendet"),
+            GroupChangeOutcome.Moved => new TransferApplyResult(true, null, "Gruppe direkt gewechselt"),
+            GroupChangeOutcome.AlreadyPending => new TransferApplyResult(false, new ConflictResult(ConflictType.TransferAlreadyPending,
+                "Für dieses Ticket ist bereits eine Übertragungsanfrage offen.")),
+            GroupChangeOutcome.Forbidden => new TransferApplyResult(false, new ConflictResult(ConflictType.PermissionRevoked,
+                "Keine Berechtigung, das Ticket in diese Gruppe zu übertragen.")),
+            GroupChangeOutcome.NotFound => new TransferApplyResult(false, new ConflictResult(ConflictType.TicketDeleted,
+                "Das Ticket wurde serverseitig gelöscht, seit die Anfrage erstellt wurde.")),
+            _ => new TransferApplyResult(false, null, result.Error ?? "API call returned failure")
+        };
+    }
+
+    private static string? CurrentGroupId(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var ticketEl = NavigateToTicketElement(doc.RootElement);
+            if (ticketEl.ValueKind != JsonValueKind.Object || !ticketEl.TryGetProperty("group", out var g)) return null;
+            if (g.ValueKind == JsonValueKind.String) return g.GetString();
+            if (g.ValueKind == JsonValueKind.Object && g.TryGetProperty("_id", out var id) && id.ValueKind == JsonValueKind.String) return id.GetString();
+        }
+        catch (JsonException) { }
+        return null;
+    }
 
     private Task<bool> ApplyUpdateTicketFieldsAsync(PendingActionDto action)
     {

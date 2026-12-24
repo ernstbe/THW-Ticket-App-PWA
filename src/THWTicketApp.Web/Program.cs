@@ -42,6 +42,7 @@ builder.Services.AddScoped<NavigationHistoryService>();
 builder.Services.AddScoped<CommandPaletteService>();
 builder.Services.AddScoped<OnboardingService>();
 builder.Services.AddScoped<WhatsNewService>();
+builder.Services.AddScoped<GroupTransferService>();
 
 // Auth
 builder.Services.AddScoped<AuthStateProvider>();

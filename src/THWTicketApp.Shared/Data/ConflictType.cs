@@ -6,5 +6,8 @@ public enum ConflictType
     TicketUpdated,
     StatusChanged,
     TicketDeleted,
-    PermissionRevoked
+    PermissionRevoked,
+    // A queued group transfer request hit 409: another request for the
+    // ticket is already pending (#group-transfer-approval).
+    TransferAlreadyPending
 }

@@ -22,6 +22,14 @@ public interface ISyncService
     /// queue an explicit removal of the due date instead.
     /// </summary>
     Task EnqueueUpdateTicketFieldsAsync(string ticketId, int ticketUid, string? subject, string? issue, string? priorityId, string? typeId, string? groupId, DateTime? dueDate, DateTime? ticketUpdatedAt = null, bool dueDateCleared = false);
+    /// <summary>
+    /// Queues a transfer request (move into a foreign group, needs approval
+    /// by the target group; #group-transfer-approval). The local cache keeps
+    /// the current group — the move only happens once the request is approved.
+    /// </summary>
+    Task EnqueueRequestGroupTransferAsync(string ticketId, int ticketUid, string groupId, string reason, DateTime? ticketUpdatedAt = null);
+    /// <summary>Target group id of a queued, not yet sent transfer request for the ticket, else null.</summary>
+    Task<string?> GetQueuedGroupTransferAsync(int ticketUid);
     Task EnqueueDeleteTicketAsync(string ticketId, int ticketUid, DateTime? ticketUpdatedAt = null);
     Task EnqueueUploadAttachmentAsync(string ticketId, int ticketUid, string fileName, byte[] fileContent, string contentType, DateTime? ticketUpdatedAt = null);
     Task EnqueueAddTagAsync(string ticketId, int ticketUid, string tagId, DateTime? ticketUpdatedAt = null);

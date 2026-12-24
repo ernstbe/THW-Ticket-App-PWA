@@ -61,7 +61,10 @@ export function connect(serverUrl, token, objRef) {
             // `$trudesk:client:ticket:updated` carries { ticket }, `:deleted` a bare _id string.
             '$trudesk:client:ticket:updated':      'ticketUpdated',
             '$trudesk:client:ticket:deleted':      'ticketDeleted',
-            '$trudesk:notifications:update':       'notificationUpdate'
+            '$trudesk:notifications:update':       'notificationUpdate',
+            // Group transfer approval (trudesk-thw #group-transfer-approval):
+            // { _id, status, ticket: { _id, uid, subject }, fromGroup, toGroup }
+            '$trudesk:client:ticket:transfer:update': 'transferUpdated'
         };
 
         Object.entries(eventMap).forEach(([socketEvent, friendlyName]) => {

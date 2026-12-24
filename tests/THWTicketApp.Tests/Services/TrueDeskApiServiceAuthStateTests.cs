@@ -67,28 +67,50 @@ public class TrueDeskApiServiceAuthStateTests
         await _db.DidNotReceive().ClearTicketCacheAsync();
     }
 
-    // #203: the v2 JWT payload is base64URL; decoding it as standard base64 threw
-    // on the '-'/'_' chars, was swallowed, and left CurrentUserId null.
+    // Login keeps issuing the per-device token via v1; the data calls go to v2.
     [Fact]
-    public async Task Authenticate_v2_extractsUserId_fromBase64UrlJwtPayload()
+    public async Task Authenticate_withV2BaseUrl_getsDeviceTokenFromV1Login_andSendsItToV2()
     {
-        var v2 = new TrueDeskApiService(
-            new HttpClient(_handler),
-            new AppSettings { ApiBaseUrl = "https://host.test/api/v2", ConnectionTimeoutSeconds = 30 },
-            _storage,
-            Substitute.For<IJSRuntime>());
+        var sut = BuildV2();
+        _handler.RespondTo(HttpMethod.Post, "/api/v1/login", HttpStatusCode.OK,
+            "{\"accessToken\":\"device-token\",\"user\":{\"_id\":\"u1\"}}");
 
-        // header.payload.sig — payload base64URL of {"user":{"_id":"abc??>","fullname":"Max"}},
-        // which contains an underscore, so it only decodes with base64URL translation.
+        Assert.True(await sut.AuthenticateAsync("u", "p"));
+        await sut.GetGroupsAsync();
+
+        var request = _handler.Requests[^1];
+        Assert.Equal("u1", sut.CurrentUserId);
+        Assert.Equal("/api/v2/groups", request.RequestUri!.AbsolutePath);
+        Assert.Equal("device-token", request.Headers.GetValues("accesstoken").Single());
+        Assert.Null(request.Headers.Authorization);
+    }
+
+    [Fact]
+    public async Task Passkey_login_sendsJwtAsBearer_andReadsUserIdFromBase64UrlPayload()
+    {
+        // Payload is base64URL of {"user":{"_id":"abc??>","fullname":"Max"}}; it
+        // contains an underscore, so it only decodes with base64URL translation (#203).
         const string jwt =
             "eyJhbGciOiJIUzI1NiJ9." +
             "eyJ1c2VyIjp7Il9pZCI6ImFiYz8_PiIsImZ1bGxuYW1lIjoiTWF4In19.x";
-        _handler.RespondTo(HttpMethod.Post, "/api/v2/login", HttpStatusCode.OK,
+        var sut = BuildV2();
+        _handler.RespondTo(HttpMethod.Post, "/api/v2/webauthn/auth/verify", HttpStatusCode.OK,
             $"{{\"token\":\"{jwt}\",\"refreshToken\":\"r\"}}");
 
-        Assert.True(await v2.AuthenticateAsync("u", "p"));
-        Assert.Equal("abc??>", v2.CurrentUserId);
+        Assert.True(await sut.VerifyWebauthnAuthenticationAsync("u", "{}"));
+        await sut.GetGroupsAsync();
+
+        var request = _handler.Requests[^1];
+        Assert.Equal("abc??>", sut.CurrentUserId);
+        Assert.Equal($"Bearer {jwt}", request.Headers.Authorization!.ToString());
+        Assert.False(request.Headers.Contains("accesstoken"));
     }
+
+    private TrueDeskApiService BuildV2() => new(
+        new HttpClient(_handler),
+        new AppSettings { ApiBaseUrl = "https://host.test/api/v2", ConnectionTimeoutSeconds = 30 },
+        _storage,
+        Substitute.For<IJSRuntime>());
 
     [Fact]
     public async Task Passkey_lock_clears_cached_admin_flag()

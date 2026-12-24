@@ -1,0 +1,82 @@
+@using MudBlazor
+@using System.Text.Json
+@using THWTicketApp.Shared.Models
+@using THWTicketApp.Shared.Models.Responses
+@using THWTicketApp.Shared.Services
+@inject ITrueDeskApiService ApiService
+@inject THWTicketApp.Web.Services.LocalizationService L
+
+@*
+    Approve a group transfer request. The approver may pick a new assignee;
+    the list comes from GetAssigneesAsync(toGroup), which already only
+    returns agents who can see the target group. Returns
+    DialogResult.Ok(string assigneeId) — empty string = no new assignee.
+*@
+
+<MudDialog>
+    <TitleContent>
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" />
+            <MudText Typo="Typo.h6">@L.T("approvals.approve_title")</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <MudText Class="mb-3">@string.Format(L.T("approvals.approve_hint"), ToGroupName)</MudText>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else
+        {
+            <MudSelect T="string" @bind-Value="_assigneeId" Label="@L.T("approvals.new_assignee")"
+                       Variant="Variant.Outlined" Dense="true" data-testid="approve-assignee">
+                <MudSelectItem T="string" Value="@string.Empty">@L.T("approvals.no_assignee")</MudSelectItem>
+                @foreach (var u in _users)
+                {
+                    <MudSelectItem T="string" Value="@u.Id">@u.Fullname</MudSelectItem>
+                }
+            </MudSelect>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">@L.T("common.cancel")</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Success" OnClick="Submit" data-testid="approve-confirm">
+            @L.T("approvals.approve")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
+
+    [Parameter] public string? ToGroupId { get; set; }
+    [Parameter] public string ToGroupName { get; set; } = string.Empty;
+
+    private bool _loading = true;
+    private List<User> _users = [];
+    private string _assigneeId = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(ToGroupId))
+            {
+                var json = await ApiService.GetAssigneesAsync(ToGroupId);
+                var resp = JsonSerializer.Deserialize<GetUserResponse>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                _users = (resp?.UsersOrAccounts ?? []).Where(u => !u.Deleted && !string.IsNullOrEmpty(u.Id)).ToList();
+            }
+        }
+        catch
+        {
+            // Assignee is optional — approving without one still works.
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void Submit() => MudDialog.Close(DialogResult.Ok(_assigneeId ?? string.Empty));
+    private void Cancel() => MudDialog.Cancel();
+}

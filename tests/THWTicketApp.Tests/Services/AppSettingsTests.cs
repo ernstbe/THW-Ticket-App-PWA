@@ -25,6 +25,15 @@ public class AppSettingsTests
         Assert.False(settings.IsConfigured);
     }
 
+    [Theory]
+    [InlineData("https://host.test/api/v1", "https://host.test/api/v2")]
+    [InlineData(" https://host.test/api/v1/ ", "https://host.test/api/v2")]
+    [InlineData("https://host.test/api/v2/", "https://host.test/api/v2")]
+    [InlineData("https://host.test", "https://host.test")]
+    [InlineData(null, "")]
+    public void NormalizeApiUrl_liftsV1ToV2(string? stored, string expected)
+        => Assert.Equal(expected, AppSettings.NormalizeApiUrl(stored));
+
     [Fact]
     public void DefaultTimeout_Is30Seconds()
     {

@@ -25,7 +25,9 @@ public class AppSettingsInitializer
         var storedUrl = await _localStorage.GetItemAsync("settings_apiurl");
         if (!string.IsNullOrWhiteSpace(storedUrl))
         {
-            _settings.ApiBaseUrl = storedUrl;
+            _settings.ApiBaseUrl = AppSettings.NormalizeApiUrl(storedUrl);
+            if (_settings.ApiBaseUrl != storedUrl)
+                await _localStorage.SetItemAsync("settings_apiurl", _settings.ApiBaseUrl);
         }
         else
         {
@@ -41,13 +43,13 @@ public class AppSettingsInitializer
 
     public async Task SaveApiUrlAsync(string url)
     {
-        _settings.ApiBaseUrl = url.TrimEnd('/');
+        _settings.ApiBaseUrl = AppSettings.NormalizeApiUrl(url);
         await _localStorage.SetItemAsync("settings_apiurl", _settings.ApiBaseUrl);
     }
 
     private string GetDefaultApiBaseUrl()
     {
         var baseUri = new Uri(_navigationManager.BaseUri);
-        return $"{baseUri.Scheme}://{baseUri.Authority}/api/v1";
+        return $"{baseUri.Scheme}://{baseUri.Authority}/api/v2";
     }
 }

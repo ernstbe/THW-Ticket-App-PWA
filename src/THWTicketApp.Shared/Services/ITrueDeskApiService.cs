@@ -253,6 +253,27 @@ public interface ITrueDeskApiService
     /// </summary>
     Task<bool> IsCurrentUserAdminAsync();
 
+    // Group transfer approval (trudesk-thw #group-transfer-approval, v2 only).
+    // SupportsGroupTransfers is false in v1 mode: the feature is hidden there
+    // and group changes behave as before.
+    bool SupportsGroupTransfers { get; }
+    /// <summary>Ids of the groups the caller may move tickets into without an approval (GET /groups?member=true). Null on failure.</summary>
+    Task<List<string>?> GetOwnGroupIdsAsync();
+
+    /// <summary>Raw JSON of every group a ticket may be moved to, including foreign ones that need an approval (GET /groups?scope=transfer).</summary>
+    Task<string> GetTransferTargetGroupsAsync();
+    /// <summary>PUT /tickets/:uid with group + groupTransferReason. Throws HttpRequestException on network failure.</summary>
+    Task<GroupChangeResult> RequestGroupTransferAsync(string ticketId, int ticketUid, string groupId, string reason);
+    Task<THWTicketApp.Shared.Models.Responses.GetTransferRequestsResponse?> GetTransferRequestsAsync(string box, GroupTransferStatus? status = null, int page = 0, int limit = 50);
+    Task<int> GetPendingTransferCountAsync();
+    /// <summary>The ticket's pending request, null if there is none (404) or on error.</summary>
+    Task<GroupTransferRequest?> GetTicketTransferRequestAsync(int ticketUid);
+    /// <summary>All requests of a ticket, newest first (e.g. earlier denials).</summary>
+    Task<List<GroupTransferRequest>> GetTicketTransferHistoryAsync(int ticketUid);
+    Task<TransferDecisionResult> ApproveTransferAsync(string requestId, string? assigneeId);
+    Task<TransferDecisionResult> DenyTransferAsync(string requestId, string comment);
+    Task<TransferDecisionResult> WithdrawTransferAsync(string requestId);
+
     // Public registration (v1)
     Task<string?> GetCaptchaSvgAsync();
     Task<(bool Success, bool Exists, string? Error)> CheckEmailAsync(string email, string captcha);

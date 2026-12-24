@@ -485,7 +485,11 @@ else
 
             if (created == null)
             {
-                Snackbar.Add($"{L.T("common.error")}: {ApiService.LastError ?? L.T("tickets.server_rejected")}", Severity.Error);
+                // 403 on create = group not allowed (no direct membership).
+                var error = ApiService.LastError?.StartsWith("403", StringComparison.Ordinal) == true
+                    ? L.T("addticket.group_forbidden")
+                    : ApiService.LastError ?? L.T("tickets.server_rejected");
+                Snackbar.Add($"{L.T("common.error")}: {error}", Severity.Error);
                 return;
             }
 

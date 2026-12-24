@@ -158,6 +158,16 @@ else
             AllowForceApply: false,
             Advice: L.T("sync.advice_permission")),
 
+        // A queued transfer request hit 409. Force-apply simply retries — it
+        // succeeds once the other request has been decided.
+        ConflictType.TransferAlreadyPending => new(
+            Label: L.T("sync.type_transfer_pending"),
+            Icon: Icons.Material.Filled.HourglassTop,
+            IconColor: Color.Warning,
+            AlertSeverity: Severity.Warning,
+            AllowForceApply: true,
+            Advice: L.T("sync.advice_transfer_pending")),
+
         ConflictType.StatusChanged => new(
             Label: L.T("sync.type_status"),
             Icon: Icons.Material.Filled.SyncProblem,
@@ -195,6 +205,7 @@ else
         "UpdateTicketFields" => L.T("sync.action_update_fields"),
         "DeleteTicket" => L.T("sync.action_delete"),
         "UploadAttachment" => L.T("sync.action_upload"),
+        "RequestGroupTransfer" => L.T("sync.action_request_transfer"),
         _ => actionType
     };
 }
