@@ -65,11 +65,12 @@
                 <MudNavLink Href="favorites" Match="NavLinkMatch.All"
                             Icon="@Icons.Material.Filled.Star">@L.T("nav.favorites")</MudNavLink>
             }
-            <MudNavLink Href="team" Match="NavLinkMatch.All"
-                        Icon="@Icons.Material.Filled.Groups">@L.T("nav.team")</MudNavLink>
-            @* Statistik / Berichte ausgeblendet auf Nutzerwunsch — Pages bleiben im Code. *@
+            @* Statistik / Berichte / Team ausgeblendet auf Nutzerwunsch — Pages bleiben im Code.
+               Team brauchen nur Admins, und die haben es im Admin-Portal. *@
             @if (_showHiddenNavLinks)
             {
+                <MudNavLink Href="team" Match="NavLinkMatch.All"
+                            Icon="@Icons.Material.Filled.Groups">@L.T("nav.team")</MudNavLink>
                 <MudNavLink Href="statistics" Match="NavLinkMatch.All"
                             Icon="@Icons.Material.Filled.BarChart">@L.T("nav.statistics")</MudNavLink>
                 <MudNavLink Href="reports" Match="NavLinkMatch.All"
@@ -348,7 +349,6 @@
             new PaletteAction { Id="nav-kanban",        Title=L.T("nav.kanban"),        Icon=Icons.Material.Filled.ViewKanban,        Category=nav, Keywords=new[]{"board","spalten"},             ExecuteAsync=()=>{ Navigation.NavigateTo("kanban"); return Task.CompletedTask; } },
             // Favoriten ausgeblendet auf Nutzerwunsch — Palette-Eintrag ebenfalls aus.
             // new PaletteAction { Id="nav-favorites",     Title=L.T("nav.favorites"),     Icon=Icons.Material.Filled.Star,              Category=nav, Keywords=new[]{"stern","favoriten"},           ExecuteAsync=()=>{ Navigation.NavigateTo("favorites"); return Task.CompletedTask; } },
-            new PaletteAction { Id="nav-team",          Title=L.T("nav.team"),          Icon=Icons.Material.Filled.Groups,            Category=nav, Keywords=new[]{"mitglieder","leute"},          ExecuteAsync=()=>{ Navigation.NavigateTo("team"); return Task.CompletedTask; } },
             // Berichte ausgeblendet auf Nutzerwunsch — Palette-Eintrag ebenfalls aus.
             // new PaletteAction { Id="nav-reports",       Title=L.T("nav.reports"),       Icon=Icons.Material.Filled.BarChart,          Category=nav, Keywords=new[]{"statistik","report"},          ExecuteAsync=()=>{ Navigation.NavigateTo("reports"); return Task.CompletedTask; } },
             new PaletteAction { Id="nav-assets",        Title=L.T("nav.assets"),        Icon=Icons.Material.Filled.Inventory2,        Category=nav, Keywords=new[]{"ausrüstung","inventar"},       ExecuteAsync=()=>{ Navigation.NavigateTo("assets"); return Task.CompletedTask; } },

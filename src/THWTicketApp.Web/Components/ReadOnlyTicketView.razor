@@ -1,0 +1,100 @@
+@using MudBlazor
+@using Markdig
+@using THWTicketApp.Shared.Helpers
+@using THWTicketApp.Shared.Models
+@using THWTicketApp.Shared.Services
+@inject ITrueDeskApiService Api
+@inject THWTicketApp.Web.Services.AppStateService AppState
+@inject THWTicketApp.Web.Services.LocalizationService L
+
+@*
+    What an approver sees of a foreign group's ticket while its transfer request
+    is pending (#group-transfer-approval). No editing: the server rejects writes.
+*@
+
+<div data-testid="read-only-ticket">
+    <div class="d-flex flex-wrap align-center gap-2 mb-2">
+        <MudIconButton Icon="@Icons.Material.Filled.ArrowBack" OnClick="OnBack" aria-label="@L.T("common.back")" />
+        <MudText Typo="Typo.caption" Color="Color.Secondary">#@Ticket.Uid</MudText>
+        <MudText Typo="Typo.h5" Class="pwa-detail-title" Style="flex:1;">@Ticket.Subject</MudText>
+    </div>
+
+    <MudAlert Severity="Severity.Info" Class="mb-3" Icon="@Icons.Material.Filled.Visibility">
+        @if (Transfer != null)
+        {
+            <div>@string.Format(L.T("approvals.banner"), Transfer.ToGroup?.Name, Transfer.RequestedBy?.DisplayName, Transfer.CreatedAt.ToLocalDisplayString("dd.MM.yyyy HH:mm"))</div>
+            <div><b>@L.T("approvals.reason"):</b> @Transfer.Reason</div>
+        }
+        <MudText Typo="Typo.caption">@L.T("approvals.read_only")</MudText>
+        @if (Transfer?.CanDecide == true)
+        {
+            <div class="d-flex gap-2 mt-2 flex-wrap">
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Success" Disabled="@(!AppState.IsOnline)"
+                           StartIcon="@Icons.Material.Filled.Check" OnClick="OnApprove" data-testid="read-only-approve">@L.T("approvals.approve")</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Disabled="@(!AppState.IsOnline)"
+                           StartIcon="@Icons.Material.Filled.Close" OnClick="OnDeny" data-testid="read-only-deny">@L.T("approvals.deny")</MudButton>
+            </div>
+        }
+    </MudAlert>
+
+    <div class="d-flex gap-2 mb-4 flex-wrap">
+        @foreach (var label in Labels)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@label</MudChip>
+        }
+    </div>
+
+    <MudPaper Elevation="1" Class="pa-4 mb-4">
+        <MudText Typo="Typo.subtitle2" Class="mb-2">@L.T("detail.description")</MudText>
+        @((MarkupString)SafeHtml.Sanitize(Markdown.ToHtml(MarkdownBlankLines.Preserve(Ticket.Issue), Pipeline)))
+    </MudPaper>
+
+    @if (Ticket.Checklist.Count > 0)
+    {
+        <MudPaper Elevation="1" Class="pa-4 mb-4">
+            <MudText Typo="Typo.subtitle2" Class="mb-2">@L.T("checklist.title")</MudText>
+            @foreach (var item in Ticket.Checklist)
+            {
+                <MudText Typo="Typo.body2">@(item.Completed ? "☑" : "☐") @item.Title</MudText>
+            }
+        </MudPaper>
+    }
+
+    @if (Ticket.Attachments.Count > 0)
+    {
+        <MudPaper Elevation="1" Class="pa-4 mb-4">
+            <MudText Typo="Typo.subtitle2" Class="mb-2">@L.T("attachments.title")</MudText>
+            @foreach (var a in Ticket.Attachments)
+            {
+                <div><MudLink Href="@Api.GetAttachmentUrl(a.Path ?? string.Empty)" Target="_blank" Typo="Typo.body2">@a.Name</MudLink></div>
+            }
+        </MudPaper>
+    }
+
+    @if (Ticket.Comments.Count > 0)
+    {
+        <TicketActivityFeed Ticket="Ticket" Kinds="@(new[] { TicketActivityFeed.ActivityKind.Comment })" />
+    }
+</div>
+
+@code {
+    private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
+        .UseAdvancedExtensions()
+        .UseSoftlineBreakAsHardlineBreak()
+        .Build();
+
+    [Parameter, EditorRequired] public Ticket Ticket { get; set; } = default!;
+    [Parameter] public GroupTransferRequest? Transfer { get; set; }
+    [Parameter] public EventCallback OnBack { get; set; }
+    [Parameter] public EventCallback OnApprove { get; set; }
+    [Parameter] public EventCallback OnDeny { get; set; }
+
+    private IEnumerable<string> Labels => new[]
+    {
+        Ticket.Status?.TranslatedName,
+        Ticket.Priority?.TranslatedName,
+        Ticket.Type?.TranslatedName,
+        Ticket.Group?.Name,
+        Ticket.Assignee?.Fullname
+    }.Where(s => !string.IsNullOrEmpty(s)).Select(s => s!);
+}

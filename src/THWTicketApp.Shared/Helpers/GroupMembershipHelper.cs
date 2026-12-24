@@ -12,7 +12,7 @@ public static class GroupMembershipHelper
 
     /// <summary>
     /// True when <paramref name="groupId"/> is one of the caller's own groups
-    /// (direct membership incl. the own private group), as delivered by
+    /// (team → department for agents, membership for others, plus the own private group), as delivered by
     /// GET /groups?member=true.
     /// </summary>
     public static bool IsOwnGroup(string? groupId, IReadOnlyCollection<string>? ownGroupIds) =>

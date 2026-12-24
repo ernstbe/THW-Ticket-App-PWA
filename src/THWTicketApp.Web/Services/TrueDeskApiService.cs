@@ -1920,6 +1920,13 @@ public class TrueDeskApiService : ITrueDeskApiService
 
     private static readonly JsonSerializerOptions TransferJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
+    public async Task<string> GetTransferTargetGroupsAsync()
+    {
+        var response = await SendWithAutoRefreshAsync(() => _httpClient.GetAsync($"{V2BaseUrl}/groups?scope=transfer"));
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync();
+    }
+
     public async Task<List<string>?> GetOwnGroupIdsAsync()
     {
         try

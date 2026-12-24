@@ -1,17 +1,17 @@
 # Plan: Freigabe für Gruppenwechsel (Approval Board) – PWA
 
 Gegenstück: `trudesk-thw/docs/plans/group-transfer-approval.md` (Backend, **zuerst umsetzen**).
-Status: umgesetzt (Branch `plan/group-transfer-approval`) · Stand: 10.12.2026
+Status: umgesetzt (Branch `plan/group-transfer-approval`) · Stand: 24.12.2026
 
 ## Ziel
 
-Wer ein Ticket in eine **fremde Gruppe** verschieben will (eine Gruppe, in der er nicht Mitglied ist), stellt mit Pflicht-Begründung eine **Übertragungsanfrage**.
+Wer ein Ticket in eine **fremde Gruppe** verschieben will (eine Gruppe, für die er nicht zuständig ist), stellt mit Pflicht-Begründung eine **Übertragungsanfrage**.
 Agents/Admins der Zielgruppe genehmigen oder lehnen auf einem **Approval Board** ab.
 Die Regeln (wer darf was) entscheidet das Backend. Die PWA bildet sie ab und fängt 400, 403 und 409 sauber ab.
 
 ## Entscheidungen (Kurzfassung, Details im Backend-Plan)
 
-- Fremde Gruppe = keine Mitgliedschaft. **Admins** verschieben weiterhin direkt.
+- Fremde Gruppe = nicht über Team → Sachgebiet zuständig (**geändert 24.12.2026**, vorher Mitgliedschaft). Der Gruppen-Chip bietet Bearbeitern alle nicht privaten Gruppen an (`GET /groups?scope=transfer`). **Admins** verschieben weiterhin direkt.
 - Tickets lassen sich nur in **eigenen Gruppen** erstellen (Admins ausgenommen).
 - Begründung ist Pflicht beim Anfragen und beim Ablehnen.
 - Pro Ticket ist höchstens eine offene Anfrage erlaubt. Das Ticket bleibt solange in der Quellgruppe und bearbeitbar.

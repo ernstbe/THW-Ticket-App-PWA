@@ -259,6 +259,9 @@ public interface ITrueDeskApiService
     bool SupportsGroupTransfers { get; }
     /// <summary>Ids of the groups the caller may move tickets into without an approval (GET /groups?member=true). Null on failure.</summary>
     Task<List<string>?> GetOwnGroupIdsAsync();
+
+    /// <summary>Raw JSON of every group a ticket may be moved to, including foreign ones that need an approval (GET /groups?scope=transfer).</summary>
+    Task<string> GetTransferTargetGroupsAsync();
     /// <summary>PUT /tickets/:uid with group + groupTransferReason. Throws HttpRequestException on network failure.</summary>
     Task<GroupChangeResult> RequestGroupTransferAsync(string ticketId, int ticketUid, string groupId, string reason);
     Task<THWTicketApp.Shared.Models.Responses.GetTransferRequestsResponse?> GetTransferRequestsAsync(string box, GroupTransferStatus? status = null, int page = 0, int limit = 50);

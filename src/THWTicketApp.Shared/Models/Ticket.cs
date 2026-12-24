@@ -7,6 +7,9 @@ public class Ticket
 {
     [JsonPropertyName("_id")]
     public string Id { get; set; } = string.Empty;
+    /// <summary>Set when the caller may only read the ticket because they decide on its pending group transfer.</summary>
+    [JsonIgnore]
+    public bool ReadOnly { get; set; }
     public Group? Group { get; set; }
     public bool Deleted { get; set; }
     public TicketType? Type { get; set; }

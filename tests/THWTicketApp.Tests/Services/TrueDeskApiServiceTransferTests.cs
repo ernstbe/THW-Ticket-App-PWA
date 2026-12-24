@@ -45,6 +45,13 @@ public class TrueDeskApiServiceTransferTests
     }
 
     [Fact]
+    public async Task GetTransferTargetGroupsAsync_asksForForeignGroupsToo()
+    {
+        await MakeSut().GetTransferTargetGroupsAsync();
+        Assert.Equal("/api/v2/groups?scope=transfer", LastRequest.RequestUri!.PathAndQuery);
+    }
+
+    [Fact]
     public async Task GetOwnGroupIdsAsync_callsMemberFilter()
     {
         _handler.RespondTo(HttpMethod.Get, u => u.AbsolutePath == "/api/v2/groups", HttpStatusCode.OK,
