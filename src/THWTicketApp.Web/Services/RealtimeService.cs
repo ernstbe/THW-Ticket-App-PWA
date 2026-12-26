@@ -60,7 +60,10 @@ public class RealtimeService : IAsyncDisposable
         // user: the previous user keeps receiving events/notifications on a shared
         // device, and the next login opens a duplicate socket (#202).
         _api.LoggingOut += OnLoggingOutAsync;
+        _api.SessionExpiredDetected += OnSessionExpired;
     }
+
+    private void OnSessionExpired() => _ = DisconnectAsync();
 
     private async Task OnLoggingOutAsync()
     {
@@ -206,6 +209,7 @@ public class RealtimeService : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _api.LoggingOut -= OnLoggingOutAsync;
+        _api.SessionExpiredDetected -= OnSessionExpired;
         await DisconnectAsync();
         _dotNetRef?.Dispose();
         if (_module != null)

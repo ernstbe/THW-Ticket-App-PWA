@@ -322,6 +322,15 @@ public class SyncService : ISyncService
             {
                 var action = actions[i];
 
+                // Session ended: every request fails from here on. Leave the queue
+                // untouched so it is sent after the next login instead of being
+                // counted as failures or flagged as "permission revoked".
+                if (_apiService.SessionExpired)
+                {
+                    allSuccess = false;
+                    break;
+                }
+
                 // Skip already-conflicted actions (user must resolve them explicitly),
                 // and block later same-ticket actions behind them.
                 if (action.IsConflicted)
@@ -357,6 +366,7 @@ public class SyncService : ISyncService
                     if (action.ActionType == "RequestGroupTransfer")
                     {
                         var transfer = await ApplyRequestGroupTransferAsync(action);
+                        if (!transfer.Done && _apiService.SessionExpired) continue;
                         if (transfer.Conflict is { } tc)
                         {
                             await _indexedDb.MarkActionConflictedAsync(action.Id, tc.Reason, tc.Type.ToString());
@@ -389,6 +399,7 @@ public class SyncService : ISyncService
                     if (NeedsConflictCheck(action))
                     {
                         var conflict = await CheckConflictAsync(action);
+                        if (_apiService.SessionExpired) continue;
                         if (conflict is { } c && c.Type != ConflictType.None)
                         {
                             await _indexedDb.MarkActionConflictedAsync(action.Id, c.Reason, c.Type.ToString());
@@ -405,6 +416,7 @@ public class SyncService : ISyncService
                     }
 
                     var success = await ApplyActionAsync(action);
+                    if (!success && _apiService.SessionExpired) continue;
 
                     if (success)
                     {
@@ -426,6 +438,7 @@ public class SyncService : ISyncService
                 }
                 catch (Exception ex)
                 {
+                    if (_apiService.SessionExpired) continue;
                     Block(action);
                     allSuccess = false;
                     await HandleFailureAsync(action, ex.Message, ex);

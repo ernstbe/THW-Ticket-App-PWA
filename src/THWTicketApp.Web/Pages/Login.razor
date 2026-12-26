@@ -23,6 +23,11 @@
             </CardHeaderContent>
         </MudCardHeader>
         <MudCardContent>
+            @if (ApiService.SessionExpired)
+            {
+                <MudAlert Severity="Severity.Info" Class="mb-4">@L.T("login.session_expired")</MudAlert>
+            }
+
             @* Passkey Login Button *@
             @if (_passkeyAvailable)
             {

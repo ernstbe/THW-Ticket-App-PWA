@@ -20,6 +20,9 @@ public class AuthStateProvider : AuthenticationStateProvider
         _settings = settings;
         _jsRuntime = jsRuntime;
         _navigation = navigation;
+        // Re-evaluates the route: AuthorizeRouteView then redirects to /login.
+        // Both live for the whole app, so there is nothing to unsubscribe.
+        _apiService.SessionExpiredDetected += NotifyAuthStateChanged;
     }
 
     public override async Task<AuthenticationState> GetAuthenticationStateAsync()
