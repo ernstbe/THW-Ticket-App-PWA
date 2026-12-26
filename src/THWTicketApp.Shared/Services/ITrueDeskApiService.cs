@@ -31,6 +31,18 @@ public interface ITrueDeskApiService
     /// </summary>
     event Func<Task>? LoggingOut;
 
+    /// <summary>
+    /// True after the server rejected the stored session, until the next login.
+    /// The offline cache and queued actions are kept for the same user.
+    /// </summary>
+    bool SessionExpired { get; }
+
+    /// <summary>Fires once when the server no longer accepts the session.</summary>
+    event Action? SessionExpiredDetected;
+
+    /// <summary>Asks the server whether the session is still valid and ends it if not.</summary>
+    Task CheckSessionAsync();
+
     Task<string> GetTicketsAsync();
     Task<string> GetTicketsPagedAsync(int page = 0, int limit = 50);
     Task<string> GetTicketsFilteredAsync(string? status = null, bool? assignedSelf = null, int limit = 1000);

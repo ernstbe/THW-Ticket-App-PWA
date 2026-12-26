@@ -575,6 +575,11 @@
         return $"#{r:X2}{g:X2}{b:X2}";
     }
 
+    // The app came back to the foreground, possibly after days: find out right
+    // away whether the session is still valid instead of showing stale data.
+    [JSInvokable]
+    public Task OnAppResumed() => AppState.IsOnline ? ApiService.CheckSessionAsync() : Task.CompletedTask;
+
     [JSInvokable]
     public void OnConnectivityChanged(bool isOnline)
     {

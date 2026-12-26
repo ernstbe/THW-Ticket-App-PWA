@@ -130,6 +130,7 @@ public class TrueDeskApiService : ITrueDeskApiService
                     return false;
                 }
 
+                SessionExpired = false;
                 await _localStorage.SetItemAsync("auth_token", _authToken);
                 await _localStorage.SetItemAsync("auth_refresh_token", _refreshToken ?? string.Empty);
                 await _localStorage.SetItemAsync("auth_username", username);
@@ -198,6 +199,10 @@ public class TrueDeskApiService : ITrueDeskApiService
     // assign below can't race.
     private Task<bool>? _refreshInFlight;
 
+    // The server definitively rejected the refresh token (as opposed to a
+    // network or server error while refreshing).
+    private bool _refreshRejected;
+
     private Task<bool> TryRefreshTokenAsync() => _refreshInFlight ??= RefreshTokenAsync();
 
     private async Task<bool> RefreshTokenAsync()
@@ -207,6 +212,7 @@ public class TrueDeskApiService : ITrueDeskApiService
             var payload = new { refreshToken = _refreshToken };
             var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             var response = await _httpClient.PostAsync($"{V2BaseUrl}/token", content);
+            _refreshRejected = response.StatusCode == System.Net.HttpStatusCode.Unauthorized;
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadAsStringAsync();
@@ -224,6 +230,65 @@ public class TrueDeskApiService : ITrueDeskApiService
             _refreshInFlight = null;
         }
         return false;
+    }
+
+    public bool SessionExpired { get; private set; }
+
+    public event Action? SessionExpiredDetected;
+
+    private Task? _sessionCheckInFlight;
+
+    public Task CheckSessionAsync()
+    {
+        if (!IsAuthenticated) return Task.CompletedTask;
+        var check = _sessionCheckInFlight;
+        if (check == null || check.IsCompleted)
+            _sessionCheckInFlight = check = CheckSessionCoreAsync();
+        return check;
+    }
+
+    // trudesk also answers 401 for missing permissions, so a 401 alone does not
+    // mean the session is gone. GET /login only needs a valid token: if that is
+    // rejected too, the session is over. Network and server errors never end it.
+    private async Task CheckSessionCoreAsync()
+    {
+        try
+        {
+            var token = _authToken;
+            var response = await _httpClient.GetAsync($"{V2BaseUrl}/login");
+            if (response.StatusCode != System.Net.HttpStatusCode.Unauthorized) return;
+
+            // A passkey session holds a short-lived JWT that can be renewed.
+            if (!string.IsNullOrEmpty(_refreshToken))
+            {
+                if (await TryRefreshTokenAsync() || !_refreshRejected) return;
+            }
+
+            // Logged out or in again while we were asking.
+            if (string.IsNullOrEmpty(_authToken) || _authToken != token) return;
+
+            await ExpireSessionAsync();
+        }
+        catch (HttpRequestException) { }
+        catch (TaskCanceledException) { }
+    }
+
+    // Unlike LogoutAsync this keeps the offline cache, queued offline actions
+    // and auth_userid: the same user continues after signing in again, and a
+    // login as someone else purges them (see AuthenticateAsync).
+    private async Task ExpireSessionAsync()
+    {
+        _authToken = null;
+        _refreshToken = null;
+        CurrentUsername = null;
+        CurrentUserId = null;
+        _isAdminCached = null;
+        SetAuthHeader(null);
+        SessionExpired = true;
+        await _localStorage.RemoveItemAsync("auth_token");
+        await _localStorage.RemoveItemAsync("auth_refresh_token");
+        await _localStorage.RemoveItemAsync("auth_username");
+        SessionExpiredDetected?.Invoke();
     }
 
     public event Func<Task>? LoggingOut;
@@ -439,6 +504,7 @@ public class TrueDeskApiService : ITrueDeskApiService
                 await ClearOfflineCacheAsync();
             }
 
+            SessionExpired = false;
             await _localStorage.SetItemAsync("auth_token", _authToken);
             await _localStorage.SetItemAsync("auth_refresh_token", _refreshToken ?? string.Empty);
             await _localStorage.SetItemAsync("auth_username", username);
@@ -1162,6 +1228,7 @@ public class TrueDeskApiService : ITrueDeskApiService
 
     /// <summary>
     /// Sends an HTTP request and automatically retries with a refreshed token on 401.
+    /// If it is still 401, checks whether the session itself has ended.
     /// </summary>
     private async Task<HttpResponseMessage> SendWithAutoRefreshAsync(Func<Task<HttpResponseMessage>> requestFactory)
     {
@@ -1171,6 +1238,8 @@ public class TrueDeskApiService : ITrueDeskApiService
             if (await TryRefreshTokenAsync())
                 response = await requestFactory();
         }
+        if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            await CheckSessionAsync();
         return response;
     }
 

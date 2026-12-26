@@ -159,6 +159,11 @@ public sealed class WhatsNewService
             "Ein Ticket in eine Gruppe verschieben, für die du nicht zuständig bist, geht jetzt nur noch mit Begründung: Die Zielgruppe bekommt eine Übertragungsanfrage und entscheidet darüber. Bis dahin bleibt das Ticket in seiner Gruppe und lässt sich normal bearbeiten.",
             "Unter „Freigaben“ im Menü siehst du eingehende Anfragen (mit Zähler) und deine eigenen. Genehmigen kannst du mit optionalem neuen Bearbeiter, Ablehnen nur mit Begründung. Solange die Anfrage offen ist, kannst du das Ticket ansehen. Eigene offene Anfragen kannst du zurückziehen.",
             "Das Dashboard zeigt dir, wie viele Tickets auf deine Freigabe warten."
+        ]),
+        new WhatsNewEntry(30, "26.12.2026", "Automatische Abmeldung",
+        [
+            "Ist deine Sitzung abgelaufen, landest du jetzt automatisch auf der Anmeldeseite. Bisher blieb die App scheinbar angemeldet und zeigte nur Fehler oder alte Daten.",
+            "Änderungen, die du offline gemacht hast, bleiben dabei erhalten und werden nach der Anmeldung übertragen."
         ])
     ];
 
