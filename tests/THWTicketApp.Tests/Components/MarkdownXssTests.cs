@@ -73,6 +73,8 @@ public class MarkdownXssTests
     [InlineData("<a href=\"javascript:steal()\">x</a>", "javascript:")]
     [InlineData("<div onclick=\"steal()\">x</div>", "onclick")]
     [InlineData("<img src=x onerror=\"steal()\">", "onerror")]
+    [InlineData("<img src=\"x\" name=\"getElementById\">", "getElementById")]
+    [InlineData("<span contenteditable=\"true\">x</span>", "contenteditable")]
     public void Sanitize_strips_dangerous_markup(string input, string mustNotContain)
     {
         var html = SafeHtml.Sanitize(input);
