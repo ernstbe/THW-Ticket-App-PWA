@@ -144,6 +144,28 @@ public class TrueDeskApiServiceLockTests
     }
 
     [Fact]
+    public async Task VerifyWebauthnAuthenticationAsync_usesDeviceTokenLikePasswordLogin()
+    {
+        const string jwt = "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjp7Il9pZCI6InUtbmV3In19.x";
+        _storage.Store["device_id"] = "dev-1";
+        _handler.RespondTo(HttpMethod.Post, "/api/v2/webauthn/auth/verify", HttpStatusCode.OK,
+            $"{{\"success\":true,\"accessToken\":\"device-token\",\"token\":\"{jwt}\",\"refreshToken\":\"device-token\"}}");
+
+        Assert.True(await _sut.VerifyWebauthnAuthenticationAsync("alice", "{\"id\":\"cred-1\"}"));
+        var body = _handler.RequestBodies[^1];
+        await _sut.GetGroupsAsync();
+
+        // Live updates read auth_token and only accept the device token.
+        Assert.Equal("device-token", _storage.Store["auth_token"]);
+        Assert.Equal(string.Empty, _storage.Store["auth_refresh_token"]);
+        Assert.Equal("u-new", _sut.CurrentUserId);
+        Assert.Contains("\"deviceId\":\"dev-1\"", body);
+        var request = _handler.Requests[^1];
+        Assert.Equal("device-token", request.Headers.GetValues("accesstoken").Single());
+        Assert.Null(request.Headers.Authorization);
+    }
+
+    [Fact]
     public async Task VerifyWebauthnAuthenticationAsync_onServerRejection_doesNotAuthenticate()
     {
         _handler.RespondTo(HttpMethod.Post, "/api/v2/webauthn/auth/verify", HttpStatusCode.Unauthorized,

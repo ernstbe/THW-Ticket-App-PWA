@@ -481,7 +481,8 @@ public class TrueDeskApiService : ITrueDeskApiService
             var payload = new Dictionary<string, object?>
             {
                 ["username"] = username,
-                ["response"] = responseDoc.RootElement
+                ["response"] = responseDoc.RootElement,
+                ["deviceId"] = await GetOrCreateDeviceIdAsync()
             };
             var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             var response = await _httpClient.PostAsync($"{V2BaseUrl}/webauthn/auth/verify", content);
@@ -489,13 +490,27 @@ public class TrueDeskApiService : ITrueDeskApiService
 
             var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
-            _authToken = doc.RootElement.TryGetProperty("token", out var tokenEl) ? tokenEl.GetString() : null;
-            _refreshToken = doc.RootElement.TryGetProperty("refreshToken", out var rtEl) ? rtEl.GetString() : null;
-            if (string.IsNullOrEmpty(_authToken)) return false;
+            var jwt = doc.RootElement.TryGetProperty("token", out var tokenEl) ? tokenEl.GetString() : null;
+            if (string.IsNullOrEmpty(jwt)) return false;
+
+            // Prefer the per-device access token, as after a password login: live
+            // updates (Socket.IO) accept nothing else, and it does not expire after
+            // a few minutes. Older servers only return the JWT and a refresh token.
+            var accessToken = doc.RootElement.TryGetProperty("accessToken", out var atEl) ? atEl.GetString() : null;
+            if (!string.IsNullOrEmpty(accessToken))
+            {
+                _authToken = accessToken;
+                _refreshToken = null;
+            }
+            else
+            {
+                _authToken = jwt;
+                _refreshToken = doc.RootElement.TryGetProperty("refreshToken", out var rtEl) ? rtEl.GetString() : null;
+            }
 
             SetAuthHeader(_authToken);
             CurrentUsername = username;
-            CurrentUserId = ExtractUserIdFromJwt(_authToken);
+            CurrentUserId = ExtractUserIdFromJwt(jwt);
 
             var previousUserId = await _localStorage.GetItemAsync("auth_userid");
             if (!string.IsNullOrEmpty(previousUserId)
